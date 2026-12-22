@@ -48,7 +48,8 @@ _field("ARTIFACT_SIGNED_URL_TTL_SECONDS", "artifacts.signed_url_ttl_seconds", "s
 _field("ARTIFACT_MAX_BYTES", "artifacts.max_artifact_bytes", "storage", "单个文件大小上限（字节）", "Maximum artifact size (bytes)")
 _field("ARTIFACT_MAX_INLINE_BYTES", "artifacts.max_inline_artifact_bytes", "storage", "内联图片大小上限（字节）", "Maximum inline image size (bytes)")
 for kind, zh in (("image", "图片"), ("audio", "音频"), ("document", "文档"), ("print", "打印文件"), ("temp", "临时文件")):
-    _field(f"ARTIFACT_RETENTION_{kind.upper()}_DAYS", f"artifacts.retention_days.{kind}", "storage", f"{zh}有效期（天）", f"{kind.capitalize()} lifetime (days)", help_zh="仅影响新文件的过期时间；不会自动删除磁盘文件。", help_en="Sets expiry for new artifacts. Does not automatically delete files.")
+    _field(f"ARTIFACT_RETENTION_{kind.upper()}_DAYS", f"artifacts.retention_days.{kind}", "storage", f"{zh}有效期（天）", f"{kind.capitalize()} lifetime (days)", help_zh="仅影响新文件的过期时间。过期文件只有在打开“自动删除过期文件”后才会从磁盘删除。", help_en="Sets expiry for new artifacts. Expired files are only deleted from disk while \"Delete expired files automatically\" is on.")
+_field("ARTIFACT_CLEANUP_ENABLED", "artifacts.cleanup_enabled", "storage", "自动删除过期文件", "Delete expired files automatically", "boolean", default=False, help_zh="打开后，过期超过 1 小时的文件会从磁盘永久删除，包括打开之前就已过期的文件；任务和文件记录会保留。每 10 分钟检查一次。", help_en="When on, files are permanently deleted from disk one hour after they expire, including files that expired before this was turned on. Job and artifact records are kept. Checked every 10 minutes.")
 _field("AUDIT_PROMPT_SUMMARY_CHARS", "audit.prompt_summary_chars", "storage", "审计文本摘要上限（字符）", "Audit text summary length (characters)", minimum=0)
 _field("POLICY_DEFAULT_ALLOW", "policy.default_allow", "policy", "允许已认证调用者使用普通工具", "Allow authenticated callers to use regular tools", "boolean", help_zh="高风险工具仍需单独授权。", help_en="High-risk tools still require explicit grants.")
 # No default here: an absent value is derived by lan_open_access_enabled(). Filling in False would

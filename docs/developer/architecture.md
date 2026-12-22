@@ -22,14 +22,13 @@ keeps external provider details behind module adapters.
 3. Management settings and agents are imported from legacy YAML once. The LLM catalog imports a legacy remote image model and resolves selected image provider credentials. `CoreServices` is assembled with artifact, job, policy, audit, rate-limit, management and LLM services.
 4. Built-in tools are registered through `tools.builtin.register_builtin_tools()`.
 5. Enabled module manifests are discovered by `modules.loader.register_configured_module_tools()`.
-6. Enabled module startup hooks are run through `modules.loader.run_configured_module_startup_hooks()`.
+6. Jobs left unfinished by the previous process are marked failed, then enabled module startup hooks are run through `modules.loader.run_configured_module_startup_hooks()`.
 7. `transport.mcp_server.create_http_server()` creates a `ThreadingHTTPServer`.
 8. `main()` starts the artifact cleanup thread. `build_services()` does not, so tests never run it.
 
 The module loader discovers packages under `modules/`, then imports
 `modules.<name>.manifest` for each enabled module. A manifest may also expose an
-optional startup hook for module-owned maintenance such as stale job
-reconciliation. This keeps application startup independent from individual
+optional startup hook for module-owned maintenance. This keeps application startup independent from individual
 module implementations.
 
 ## Request Flow
@@ -37,12 +36,12 @@ module implementations.
 For tool calls, transport parsing ends in `ToolDispatcher.dispatch()`:
 
 1. Generate a request ID.
-2. Resolve the `ToolDefinition` from `ToolRegistry`.
-3. Validate arguments against the tool input schema.
-4. Resolve caller identity from bearer token, trusted metadata, or anonymous fallback.
-5. Create a job when the tool has `creates_job=True`.
-6. Start an audit event.
-7. Evaluate policy and fail early on denied calls.
+2. Resolve caller identity from bearer token, trusted metadata, LAN open access, or anonymous fallback.
+3. Resolve the `ToolDefinition` from `ToolRegistry`.
+4. Validate arguments against the tool input schema.
+5. Evaluate policy. A denied call creates no job and takes no concurrency slot.
+6. Create a job when the tool has `creates_job=True`.
+7. Start an audit event. Calls rejected in steps 3 to 6 are audited as failed too.
 8. Build a `RequestContext` and call the tool handler.
 9. Extract artifact IDs from the result.
 10. Mark the job and audit event as succeeded or failed.
@@ -51,8 +50,9 @@ For tool calls, transport parsing ends in `ToolDispatcher.dispatch()`:
 Tools may declare a module-owned background handler. In that case the
 dispatcher still owns validation, caller resolution, policy, job creation,
 audit creation, and failure shaping. After policy passes it calls the
-background handler, which should schedule worker-owned execution and return an
-`accepted` response quickly. The worker later marks the job and audit event as
+background handler, which returns an `accepted` response quickly.
+`core.background.BackgroundTool` provides this handler and runs the work on its
+own thread within the module's total timeout. The worker later marks the job and audit event as
 succeeded or failed, and callers use `job_status` to observe completion.
 
 Unhandled exceptions are converted to `INTERNAL_ERROR`; stack traces are not

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from app.config import Settings
 from app.main import build_services
+from core.artifact_cleanup import cleanup_enabled
 from core.db import connect_database
 from core.errors import GatewayError, RATE_LIMITED
 from core.jobs import JobManager
@@ -16,7 +17,7 @@ from core.limits import InMemoryRateLimiter
 from modules.image.service import prepare_image_generate, _validate_download_url, _ImageRedirectHandler
 from tests.helpers import fresh_image_gateway
 from tests.test_image_generate import make_context
-from transport.admin_routes import _save_management_config, _management_status, _restart_required
+from transport.admin_routes import _config_field_values, _save_management_config, _management_status, _restart_required
 
 
 class RuntimeSettingsTests(unittest.TestCase):
@@ -68,6 +69,16 @@ class RuntimeSettingsTests(unittest.TestCase):
         response, _ = self.save(CALLER_HOST_ASSISTANT_TOKEN="", ARTIFACT_SIGNED_URL_SECRET="")
         self.assertEqual(self.services.config.callers["host_assistant"]["token"], "new-test-host-token")
         self.assertNotIn("new-test-host-token", json.dumps(response))
+
+    def test_cleanup_switch_is_off_by_default_and_applies_immediately(self):
+        self.assertEqual(_config_field_values(self.services.config.raw)["ARTIFACT_CLEANUP_ENABLED"], "false")
+        self.save(ARTIFACT_MAX_BYTES="8")
+        self.assertFalse(cleanup_enabled(self.services.artifacts.settings))
+        self.save(ARTIFACT_CLEANUP_ENABLED="true")
+        self.assertTrue(cleanup_enabled(self.services.artifacts.settings))
+        self.assertFalse(_restart_required(self.services, _management_status(self.services)))
+        self.save(ARTIFACT_CLEANUP_ENABLED="false")
+        self.assertFalse(cleanup_enabled(self.services.artifacts.settings))
 
     def test_invalid_configuration_leaves_database_and_runtime_unchanged(self):
         baseline = deepcopy(self.services.management.load())

@@ -130,7 +130,9 @@ Open **Settings** in the WebUI for image, speech and print quotas, counting wind
 
 Each module also has **Parameters & limits** for image editing/downloads, ComfyUI presets, TTS voices/languages/speed, Matrix MIME types and print options. Lists accept one value per line. Keep secret inputs blank to preserve their existing value.
 
-Saving immediately applies quotas, policy and tool parameters, including updated MCP schemas. Running jobs keep their original configuration. Only module enable/disable switches require a restart, and the header indicates these pending changes. Artifact expiry settings apply to newly created files and do not delete files automatically.
+Saving immediately applies quotas, policy and tool parameters, including updated MCP schemas. Running jobs keep their original configuration. Only module enable/disable switches require a restart, and the header indicates these pending changes. Artifact expiry settings apply to newly created files.
+
+Expired files stay on disk by default. To free the space, turn on **Delete expired files automatically** under **Settings > Artifacts & audit**. It permanently deletes files one hour after they expire, including files that expired before you turned it on.
 
 ## Advanced YAML Override
 
