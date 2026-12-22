@@ -4,6 +4,7 @@
 
 - Changed `image_edit` to return `accepted` with a `job_id`, like `image_generate`. Poll `job_status` for the result. `mcp-image-send` handles both the new and the old behavior.
 - Renamed `mcp_python_skills/` to `skills/` and added the `home-mcp-image` skill, which draws and edits images from a shell and saves them as local files. Copies of `mcp-image-send` already installed in agent workspaces are not affected.
+- Added the `home-mcp-ops` skill for checking, repairing, upgrading and backing up a gateway.
 - Added a LAN open access switch. Requests without a token act as the configured caller only from local network addresses. Existing `unauthenticated_caller` configurations stay on.
 - Added optional deletion of expired artifact files, off by default.
 - Quota is returned when a request fails because of the provider or the gateway, and `job_status` signs download links on every call.

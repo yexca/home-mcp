@@ -8,7 +8,8 @@ description: Draw or edit images through a home-mcp gateway (image_generate, ima
 The home-mcp gateway puts image providers behind one MCP endpoint. The gateway's owner chooses the provider and the model
 in its WebUI; a caller cannot choose them. Every image tool draws one image per call, as a background job.
 
-To send the result to a Matrix room instead of saving a file, use `mcp-image-send`.
+To send the result to a Matrix room instead of saving a file, use `mcp-image-send`. When the gateway itself needs repair, use
+`home-mcp-ops`.
 
 | File | Read when |
 | --- | --- |

@@ -6,6 +6,7 @@ and references it names. The scripts need Python 3.10 or newer and nothing else.
 | Skill | Purpose | Written for |
 | --- | --- | --- |
 | [`home-mcp-image`](home-mcp-image/SKILL.md) | Draw or edit images and save them as local files | Any agent with a shell, such as Claude Code or Codex |
+| [`home-mcp-ops`](home-mcp-ops/SKILL.md) | Check, repair, configure, upgrade and back up a gateway | Whoever looks after the gateway |
 | [`mcp-image-send`](mcp-image-send/SKILL.md) | Draw or edit images and send them to a Matrix room | ZeroClaw agents |
 
 The skills are versioned with the gateway. When tool names, payloads, error messages, job behavior or Matrix policy
@@ -21,7 +22,7 @@ Copy or link the skill's directory into the place where the agent looks for skil
 Copy-Item -Recurse .\skills\home-mcp-image "$HOME\.claude\skills\home-mcp-image"
 ```
 
-Both scripts read the same variables:
+The two image skills read the same variables:
 
 | Variable | `home-mcp-image` | `mcp-image-send` |
 | --- | --- | --- |

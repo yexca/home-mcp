@@ -39,6 +39,10 @@ deferred_loading = true
 
 Artifact download links are normally derived from the address used to call the MCP endpoint. When the gateway cannot derive a request base URL, it falls back to `artifacts.public_base_url` in YAML.
 
+## Upgrade And Backup
+
+A restart fails running jobs, and a rebuild takes over the old image's tag. See [Upgrade, back up, restore](../../skills/home-mcp-ops/references/upgrade.md) for the steps that avoid losing either.
+
 ## Configuration
 
 - Compose mounts `./config:/app/config` read-write.
