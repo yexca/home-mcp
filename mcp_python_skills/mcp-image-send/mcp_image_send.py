@@ -17,6 +17,7 @@ from typing import Any
 
 DEFAULT_MCP_URL = "http://host.docker.internal:8787/mcp"
 DEFAULT_WORKSPACE = "/zeroclaw-data/workspace"
+DEFAULT_CALL_TIMEOUT_SECONDS = 60
 IMAGE_MAGIC = {
     b"\x89PNG\r\n\x1a\n": "png",
     b"\xff\xd8\xff": "jpg",
@@ -93,7 +94,12 @@ def bearer_token() -> str:
     return env("MCP_GATEWAY_TOKEN")
 
 
-def mcp_call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def mcp_call(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    timeout_seconds: float = DEFAULT_CALL_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     url = normalize_mcp_url(env("MCP_URL", DEFAULT_MCP_URL))
     payload = {
         "jsonrpc": "2.0",
@@ -119,7 +125,7 @@ def mcp_call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
@@ -133,6 +139,14 @@ def mcp_call(tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         raise SkillError(
             "mcp_call",
             f"MCP connection failed calling {tool_name}: {exc.reason}",
+            error_type="mcp_connection_error",
+            retryable=True,
+        ) from exc
+    except OSError as exc:
+        # The connection was made but the response timed out or was cut off.
+        raise SkillError(
+            "mcp_call",
+            f"MCP response failed calling {tool_name}: {exc}",
             error_type="mcp_connection_error",
             retryable=True,
         ) from exc
@@ -200,18 +214,25 @@ def poll_job(job_id: str, *, poll_interval_seconds: int, max_wait_seconds: int) 
         raise SkillError("poll_job", "poll_interval_seconds must be greater than zero")
 
     deadline = time.monotonic() + max_wait_seconds
-    last_payload: dict[str, Any] | None = None
+    last_payload: Any = None
     while True:
-        payload = mcp_call("job_status", {"job_id": job_id})
+        try:
+            payload = mcp_call("job_status", {"job_id": job_id})
+        except SkillError as exc:
+            # The job keeps running in the gateway, so one failed query must not lose its result.
+            if not exc.retryable or time.monotonic() >= deadline:
+                raise
+            payload = {"error": exc.message}
         last_payload = payload
         job = payload.get("job") if isinstance(payload.get("job"), dict) else payload
         status = str(job.get("status", "")).lower()
         if status == "succeeded":
             return job
         if status in {"failed", "canceled", "cancelled"}:
+            reason = job.get("error_message")
             raise SkillError(
                 "poll_job",
-                f"job ended with status {status}",
+                f"job ended with status {status}" + (f": {reason}" if reason else ""),
                 error_type="job_terminal_failure",
                 retryable=False,
                 details=job,
@@ -271,6 +292,23 @@ def job_id_from_submit(payload: dict[str, Any]) -> str:
     if isinstance(job, dict) and isinstance(job.get("id"), str):
         return job["id"]
     raise SkillError("submit_job", "MCP response did not include a job_id", details=payload)
+
+
+def finished_job_from_submit(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Return a finished job when the submit call already carried the result.
+
+    Gateways that run image_edit in the background answer with status "accepted" and must be polled.
+    Older ones hold the request open and answer with the edited artifact itself.
+    """
+    artifact_ids = collect_artifact_ids(payload)
+    if str(payload.get("status", "")).lower() != "succeeded" or not artifact_ids:
+        return None
+    return {
+        "id": payload.get("job_id"),
+        "status": "succeeded",
+        "artifact_ids": artifact_ids,
+        "result_summary": payload,
+    }
 
 
 def artifact_get(artifact_id: str) -> dict[str, Any]:
@@ -448,10 +486,18 @@ def submit_and_send(
     max_wait_seconds: int,
     send_all: bool,
     download_copy: bool,
+    submit_timeout_seconds: int | None = None,
 ) -> dict[str, Any]:
-    submitted = mcp_call(tool_name, tool_args)
-    job_id = job_id_from_submit(submitted)
-    job = poll_job(job_id, poll_interval_seconds=poll_interval_seconds, max_wait_seconds=max_wait_seconds)
+    if submit_timeout_seconds is None:
+        submitted = mcp_call(tool_name, tool_args)
+    else:
+        submitted = mcp_call(tool_name, tool_args, timeout_seconds=submit_timeout_seconds)
+    job = finished_job_from_submit(submitted)
+    if job is None:
+        job_id = job_id_from_submit(submitted)
+        job = poll_job(job_id, poll_interval_seconds=poll_interval_seconds, max_wait_seconds=max_wait_seconds)
+    else:
+        job_id = job["id"]
     artifact_ids = collect_artifact_ids(job, submitted)
     if not artifact_ids:
         raise SkillError("extract_artifact", "succeeded job did not expose any artifact_id", details=job)
@@ -542,13 +588,16 @@ def remote_image_to_image(payload: dict[str, Any]) -> dict[str, Any]:
         args["image_artifact_id"] = artifact_ids[0]
     else:
         args["image_artifact_ids"] = artifact_ids
+    max_wait_seconds = int_value(payload, "max_wait_seconds", 1800)
     result = submit_and_send(
         "image_edit",
         args,
         room_id=room_id,
         body=body,
-        poll_interval_seconds=int_value(payload, "poll_interval_seconds", 60),
-        max_wait_seconds=int_value(payload, "max_wait_seconds", 1800),
+        poll_interval_seconds=int_value(payload, "poll_interval_seconds", 5),
+        max_wait_seconds=max_wait_seconds,
+        # An older gateway answers only once the edit is done.
+        submit_timeout_seconds=max(DEFAULT_CALL_TIMEOUT_SECONDS, max_wait_seconds),
         send_all=bool_value(payload.get("send_all"), False),
         download_copy=bool_value(payload.get("download_copy"), False),
     )

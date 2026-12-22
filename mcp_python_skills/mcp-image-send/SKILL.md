@@ -70,7 +70,9 @@ Common payload fields:
 
 ### remote_image_to_image
 
-Use when editing a local Matrix image file. The helper uploads the local file with `artifact_upload_image`, calls `image_edit`, then sends the output artifact via `matrix_send_image`.
+Use when editing a local Matrix image file. The helper uploads the local file with `artifact_upload_image`, calls `image_edit`, waits for the edit to finish, then sends the output artifact via `matrix_send_image`.
+
+`image_edit` answers with `status: "accepted"` and a `job_id`, and the helper polls `job_status` until the job ends. Older gateways hold the call open and return the edited artifact directly; the helper accepts that answer too and skips polling. Edits usually take about a minute and can take several, so give the `shell` tool enough time and do not run the helper a second time while it is still working.
 
 ```sh
 python3 /zeroclaw-data/workspace/skills/mcp-image-send/mcp_image_send.py remote_image_to_image '{"prompt":"make it watercolor","image_path":"/zeroclaw-data/workspace/matrix_files/input.png","room_id":"!room:example.org"}'
@@ -87,7 +89,7 @@ Common payload fields:
 - `quality` default `auto`.
 - `output_format` default `png`.
 - `n` forced to `1` unless the MCP server accepts another value.
-- `poll_interval_seconds` default `60`.
+- `poll_interval_seconds` default `5`.
 - `max_wait_seconds` default `1800`.
 - `send_all` default `false`.
 - `download_copy` default `false`.
