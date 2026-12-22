@@ -17,6 +17,9 @@ artifacts:
     document: 30
     print: 7
     temp: 1
+  # true permanently deletes files one hour after they expire. Off by default: nothing is deleted.
+  # Applies to every expired artifact, including those that expired before it was turned on.
+  cleanup_enabled: false
   max_artifact_bytes: 52428800
   max_inline_artifact_bytes: 5242880
 

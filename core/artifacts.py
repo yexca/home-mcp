@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import time
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import urlencode
@@ -124,6 +124,10 @@ def _artifact_signing_secret(settings: Settings) -> str:
     if not secret:
         raise GatewayError(INTERNAL_ERROR, "artifact signing secret is not configured", retryable=False)
     return secret
+
+
+def _format_iso(value: datetime) -> str:
+    return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class ArtifactStore:
@@ -257,6 +261,54 @@ class ArtifactStore:
             raise GatewayError(ARTIFACT_NOT_FOUND, "artifact file not found")
         return path
 
+    def expired_totals(self) -> tuple[int, int]:
+        """Number and total size of expired artifacts whose files have not been cleaned up."""
+        row = self.conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM artifacts WHERE deleted_at IS NULL AND expires_at <= ?",
+            (utc_now_iso(),),
+        ).fetchone()
+        return row[0], row[1]
+
+    def list_expired(self, cutoff: datetime, *, after_id: str, limit: int) -> list[Artifact]:
+        rows = self.conn.execute(
+            """
+            SELECT * FROM artifacts
+            WHERE deleted_at IS NULL AND expires_at <= ? AND id > ?
+            ORDER BY id LIMIT ?
+            """,
+            (_format_iso(cutoff), after_id, limit),
+        ).fetchall()
+        return [self._from_row(row) for row in rows]
+
+    def delete_file(self, artifact: Artifact) -> bool:
+        """Delete the artifact's file. Returns False when there is no file left to delete."""
+        path = self.root / artifact.storage_path
+        try:
+            resolved = self.safe_path(artifact)
+        except GatewayError as exc:
+            if exc.code != ARTIFACT_NOT_FOUND:
+                raise
+            # safe_path also answers "not found" for directories, broken links and unreadable paths.
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                return False
+            raise
+        # A link would delete some other file, and the root itself also holds the SQLite database.
+        is_link = os.path.normcase(resolved) != os.path.normcase(os.path.normpath(path))
+        if is_link or resolved.relative_to(self.root).parts[0] not in KIND_DIRECTORIES.values():
+            raise GatewayError(ARTIFACT_FORBIDDEN, "artifact path is not a stored artifact file")
+        resolved.unlink()
+        return True
+
+    def mark_deleted(self, artifact_ids: list[str]) -> None:
+        now = utc_now_iso()
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE artifacts SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
+                [(now, artifact_id) for artifact_id in artifact_ids],
+            )
+
     def grant(
         self,
         artifact_id: str,
@@ -308,7 +360,7 @@ class ArtifactStore:
     ) -> Artifact:
         now = utc_now()
         retention_days = int(self.settings.artifacts.get("retention_days", {}).get(kind, 1))
-        expires_at = (now + timedelta(days=retention_days)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        expires_at = _format_iso(now + timedelta(days=retention_days))
         subdir = KIND_DIRECTORIES[kind]
         target_dir = self.root / subdir / f"{now:%Y}" / f"{now:%m}"
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -326,7 +378,7 @@ class ArtifactStore:
             owner_caller_id=owner_caller_id,
             source_tool=source_tool,
             source_job_id=source_job_id,
-            created_at=now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            created_at=_format_iso(now),
             expires_at=expires_at,
             metadata=metadata,
         )

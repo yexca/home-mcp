@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from app.config import Settings, load_settings
+from core.artifact_cleanup import ArtifactCleaner
 from core.artifacts import ArtifactStore
 from core.audit import AuditLogger
 from core.db import connect_database
@@ -73,9 +74,12 @@ def main() -> None:
     httpd = create_http_server(services, registry, dispatcher)
     host, port = httpd.server_address
     print(f"home_mcp_gateway listening on http://{host}:{port}")
+    cleaner = ArtifactCleaner(lambda: services.artifacts)
+    cleaner.start()
     try:
         httpd.serve_forever()
     finally:
+        cleaner.stop()
         httpd.server_close()
         services.close()
 
