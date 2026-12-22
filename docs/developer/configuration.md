@@ -41,6 +41,30 @@ callers:
 
 `token_env` is still accepted for older test fixtures and advanced setups, but new user config should use `token`.
 
+Tokens must be unique because the first caller with a matching token wins. Saving through the admin API rejects a duplicate that involves a caller edited by that save, and names both callers without the token. A duplicate that already exists is tolerated at startup and when saving unrelated settings.
+
+## LAN Open Access
+
+```yaml
+policy:
+  lan_open_access: true
+  unauthenticated_caller: host_assistant
+```
+
+`PolicyEngine.resolve_caller` uses `unauthenticated_caller` (default `host_assistant`) when all of these hold:
+
+- the request has no `Authorization` header;
+- `lan_open_access` is on;
+- `remote_addr` is loopback, private (RFC 1918, `fc00::/7`), link-local or `100.64.0.0/10`. IPv4-mapped IPv6 addresses are checked as IPv4. A missing or invalid address does not qualify.
+
+Otherwise the caller is `anonymous`. `remote_addr` is the socket peer address. `X-Forwarded-For` and similar headers are ignored because any client can set them. Consequently the check cannot see the original client behind Docker port mapping (the peer is usually the bridge gateway) or a reverse proxy (the peer is the proxy). It does not replace keeping the port off the internet.
+
+When `lan_open_access` is absent, it is derived: on if `unauthenticated_caller` is set, off if it is blank. This keeps configurations saved before the switch existed working. Therefore:
+
+- do not add a `default` to `POLICY_LAN_OPEN_ACCESS` in `app/settings_catalog.py`, and do not define the key in `config/config.main.yaml`. Both fill gaps in saved configurations and would turn access off on upgrade;
+- read the state through `core.policy.lan_open_access_enabled()`, not from the raw key. The admin API reports this effective value in `local_env`;
+- the key stays absent until it is submitted explicitly, for example by saving the WebUI Settings page.
+
 ## Artifacts
 
 ```yaml
@@ -83,13 +107,17 @@ high_risk_tools:
   - matrix_send_audio
 ```
 
-The loader turns this into `callers.<name>`, `policy.high_risk_allowed_callers.<name>`, `modules.matrix.caller_accounts.<name>`, and `modules.matrix.accounts.<name>`.
+`rebuild_agent_config` in `app/config.py` turns this into `callers.<name>`, `policy.high_risk_allowed_callers.<name>`, `modules.matrix.caller_accounts.<name>`, and `modules.matrix.accounts.<account>`. Startup and every admin save use it. It clears the values derived earlier before merging the fragments, so revoked grants and unused accounts do not remain.
+
+`host_assistant` and `role_default` may be mapped to an enabled agent's account, for example `caller_accounts: {role_default: agent1}`. That account is kept when the agent turns off Matrix or changes its account name. Disabling or removing the agent removes its own account and mappings to it. The names `host_assistant`, `role_default` and `anonymous` are rejected for agents when saving.
 
 ## WebUI
 
 `HOME_MCP_LOGIN_KEY` supplies the management login key; `HOME_MCP_DEV_MODE=true` bypasses management authentication for development. Neither setting is persisted. MCP caller identity still uses caller tokens. The management key is checked with a constant-time comparison; management API responses use `Cache-Control: no-store` and reject cross-origin browser requests.
 
 The WebUI saves configuration and agent fragments to `management_config`, and providers/models to `llm_providers` / `llm_models`. Management writes use a separate SQLite connection and serialized transactions. Module switches require a restart. Other controls and tool schemas apply immediately on save.
+
+Model discovery contacts the provider without holding the management lock, so a slow provider does not delay other admin requests.
 
 Health/readiness module flags reflect the tool set enabled at startup. The admin status API exposes saved switches as `configured_modules` and reports `restart_required` when they differ from runtime switches. Operational settings and agent policy are applied immediately without changing that startup tool set. Remote image model/credential updates preserve the runtime enabled flag until restart, avoiding an enabled health report with unregistered tools.
 
