@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 from core.artifacts import artifact_download_url
 from core.background import Deadline
 from core.errors import GatewayError, INVALID_ARGUMENT, PROVIDER_TIMEOUT, PROVIDER_UNAVAILABLE, UNSUPPORTED_MEDIA_TYPE
+from core.version import USER_AGENT
 from modules.image.providers import ImageProvider, create_image_provider
 from modules.image.providers.openai_compatible import (
     ProviderEditImage,
@@ -290,7 +291,7 @@ def download_image_url(url: str, image_config: dict[str, Any]) -> DownloadedImag
         method="GET",
         headers={
             "Accept": "image/png,image/jpeg,image/webp,*/*",
-            "User-Agent": "home-mcp-gateway/0.2.2",
+            "User-Agent": USER_AGENT,
         },
     )
     try:

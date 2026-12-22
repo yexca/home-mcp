@@ -16,6 +16,7 @@ from typing import Any, Callable
 from app.config import Settings, _deep_fill_defaults, _validate, rebuild_agent_config
 from app.settings_catalog import FIELDS as EXTRA_FIELDS, parse_field, validate_config
 from core.policy import caller_token, lan_open_access_enabled
+from core.version import VERSION
 from transport.request_context import CoreServices
 
 
@@ -162,7 +163,7 @@ def handle_admin_get(handler, services: CoreServices, path: str) -> None:
                 "ok": True,
                 "server": {
                     "name": services.config.server.get("name"),
-                    "version": services.config.server.get("version"),
+                    "version": VERSION,
                     "host": services.config.server.get("host"),
                     "port": services.config.server.get("port"),
                 },

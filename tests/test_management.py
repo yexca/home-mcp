@@ -16,6 +16,7 @@ import yaml
 from app.config import load_settings
 from app.config import Settings
 from app.main import build_services
+from core.version import VERSION
 from modules.image.providers.openai_compatible import OpenAICompatibleImageProvider
 from tests.helpers import fresh_gateway, fresh_image_gateway
 from transport.mcp_server import GatewayHTTPServer, GatewayRequestHandler
@@ -26,7 +27,7 @@ class ModelEndpoint(BaseHTTPRequestHandler):
         user_agent = self.headers.get("User-Agent")
         self.server.received.append((self.path, self.headers.get("Authorization"), user_agent))
         # Some provider WAFs reject urllib's default client identification.
-        if user_agent != "home-mcp-gateway/0.2.2":
+        if user_agent != f"home-mcp-gateway/{VERSION}":
             self.send_response(403)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -121,7 +122,7 @@ class ManagementTests(unittest.TestCase):
             code, payload = self.api("/admin/api/llm/discover", {"provider_id": provider_id})
             self.assertEqual(code, 200)
             self.assertEqual(payload["models"], ["image-a", "text-a"])
-            self.assertEqual(remote.received, [("/v1/models", "Bearer private-api-key", "home-mcp-gateway/0.2.2")])
+            self.assertEqual(remote.received, [("/v1/models", "Bearer private-api-key", f"home-mcp-gateway/{VERSION}")])
             code, _ = self.api("/admin/api/llm/providers/save", {"id": provider_id, "name": "Renamed", "base_url": address, "api_key": ""})
             self.assertEqual(code, 200)
             self.assertEqual(self.services.llm.provider(provider_id)["api_key"], "private-api-key")

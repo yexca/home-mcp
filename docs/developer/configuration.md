@@ -23,6 +23,8 @@ YAML files remain useful for bootstrap configuration and isolated test databases
 
 `CONFIG_PATH` is retained for tests and advanced development.
 
+The gateway version is not a setting. `core/version.py` reads it from `pyproject.toml`, and `server.version` in YAML or in saved settings is ignored.
+
 ## Callers And Tokens
 
 Caller tokens can be configured directly in YAML:

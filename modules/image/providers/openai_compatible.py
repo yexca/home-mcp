@@ -16,6 +16,7 @@ from core.errors import (
     PROVIDER_UNAVAILABLE,
     RATE_LIMITED,
 )
+from core.version import USER_AGENT
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +135,7 @@ class OpenAICompatibleImageProvider:
         return _decode_image_response(self._send(req))
 
     def _send(self, req: request.Request) -> bytes:
-        req.add_header("User-Agent", "home-mcp-gateway/0.2.2")
+        req.add_header("User-Agent", USER_AGENT)
         try:
             with self.opener(req, timeout=self.timeout_seconds) as response:
                 return response.read()

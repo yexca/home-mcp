@@ -7,6 +7,7 @@ from typing import Any
 from core.artifacts import artifact_download_url
 from core.errors import GatewayError, INVALID_ARGUMENT, UNSUPPORTED_MEDIA_TYPE
 from core.jobs import TERMINAL_STATUSES
+from core.version import VERSION
 from tools.registry import ToolDefinition, ToolRegistry
 from tools.result import success
 from transport.request_context import RequestContext
@@ -42,7 +43,7 @@ async def health_check(arguments: dict[str, Any], ctx: RequestContext) -> dict[s
     return success(
         request_id=ctx.request_id,
         server=ctx.config.server["name"],
-        version=str(ctx.config.server.get("version", "0.2.2")),
+        version=VERSION,
         modules=ctx.config.enabled_modules(),
     )
 

@@ -48,5 +48,6 @@ docker exec -i home-mcp-gateway python - failures 20 < scripts/gateway_db.py
 Get-Content -Raw scripts/gateway_db.py | docker exec -i home-mcp-gateway python - failures 20
 ```
 
-- **Don't trust the version number.** `health_check` and the WebUI report the version saved at the gateway's first start, even
-  after an upgrade. Compare images instead: `docker inspect home-mcp-gateway --format "{{.Image}}"`.
+- **Don't trust a reported version of 0.2.2 or lower.** In `health_check` and the WebUI, gateways up to 0.2.2 show the version
+  saved at their first start, even after an upgrade. Compare images instead:
+  `docker inspect home-mcp-gateway --format "{{.Image}}"`. Later gateways report the version they run.

@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from core.version import VERSION
 from tools.dispatcher import ToolDispatcher
 from tools.registry import ToolRegistry
 from transport.admin_routes import handle_admin_get, handle_admin_post, serve_webui
@@ -201,7 +202,7 @@ class GatewayRequestHandler(BaseHTTPRequestHandler):
                     "capabilities": {"tools": {"listChanged": True}},
                     "serverInfo": {
                         "name": self.server.services.config.server.get("name", "home"),
-                        "version": str(self.server.services.config.server.get("version", "0.2.2")),
+                        "version": VERSION,
                     },
                 },
             )

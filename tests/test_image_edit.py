@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from core.errors import ARTIFACT_FORBIDDEN, ARTIFACT_NOT_FOUND, INVALID_ARGUMENT, UNSUPPORTED_MEDIA_TYPE
 from core.ids import new_request_id
 from core.policy import CallerIdentity
+from core.version import VERSION
 from modules.image.providers.openai_compatible import (
     OpenAICompatibleImageProvider,
     ProviderEditImage,
@@ -279,7 +280,7 @@ class OpenAICompatibleEditProviderTests(unittest.TestCase):
         self.assertEqual(EditProviderHTTPRequestHandler.request_path, "/v1/images/edits")
         self.assertIn("multipart/form-data", EditProviderHTTPRequestHandler.content_type)
         self.assertEqual(EditProviderHTTPRequestHandler.auth_header, "Bearer test-image-api-key")
-        self.assertEqual(EditProviderHTTPRequestHandler.user_agent, "home-mcp-gateway/0.2.2")
+        self.assertEqual(EditProviderHTTPRequestHandler.user_agent, f"home-mcp-gateway/{VERSION}")
         body = EditProviderHTTPRequestHandler.request_body
         self.assertEqual(body.count(b'name="image[]"'), 2)
         self.assertIn(b'name="model"', body)

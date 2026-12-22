@@ -20,6 +20,7 @@ from core.errors import (
 )
 from core.ids import new_request_id
 from core.policy import CallerIdentity
+from core.version import VERSION
 from modules.image.providers.openai_compatible import OpenAICompatibleImageProvider, ProviderImageOutput, ProviderImageResponse
 from modules.image.service import DownloadedImage, ImageGenerationService, download_image_url
 from tests.helpers import fresh_image_gateway
@@ -219,7 +220,7 @@ class ImageGenerateServiceTests(unittest.TestCase):
 
         self.assertEqual(downloaded.data, PNG_BYTES)
         self.assertEqual(downloaded.mime_type, "image/png")
-        self.assertIn("home-mcp-gateway/0.2.2", ImageDownloadHTTPRequestHandler.user_agent)
+        self.assertIn(f"home-mcp-gateway/{VERSION}", ImageDownloadHTTPRequestHandler.user_agent)
         self.assertIn("*/*", ImageDownloadHTTPRequestHandler.accept_header)
 
     def test_download_image_url_http_error_keeps_status_without_signed_url(self) -> None:
@@ -448,7 +449,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.assertEqual(ProviderHTTPRequestHandler.request_body["quality"], "auto")
         self.assertEqual(ProviderHTTPRequestHandler.request_body["output_format"], "png")
         self.assertEqual(ProviderHTTPRequestHandler.auth_header, "Bearer test-image-api-key")
-        self.assertEqual(ProviderHTTPRequestHandler.user_agent, "home-mcp-gateway/0.2.2")
+        self.assertEqual(ProviderHTTPRequestHandler.user_agent, f"home-mcp-gateway/{VERSION}")
 
     def test_http_status_error_mapping(self) -> None:
         cases = {
@@ -497,7 +498,7 @@ class ImageDownloadHTTPRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         type(self).user_agent = self.headers.get("User-Agent", "")
         type(self).accept_header = self.headers.get("Accept", "")
-        if type(self).user_agent != "home-mcp-gateway/0.2.2":
+        if type(self).user_agent != f"home-mcp-gateway/{VERSION}":
             self.send_response(403)
             self.end_headers()
             return

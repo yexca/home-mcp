@@ -7,6 +7,7 @@ from urllib import error, request
 from urllib.parse import urlparse
 
 from core.management import ManagementStore
+from core.version import USER_AGENT
 
 
 def api_root(base_url: str) -> str:
@@ -122,7 +123,7 @@ class LLMStore:
         req = request.Request(endpoint, headers={
             "Authorization": f"Bearer {provider['api_key']}",
             "Accept": "application/json",
-            "User-Agent": "home-mcp-gateway/0.2.2",
+            "User-Agent": USER_AGENT,
         })
         try:
             with request.urlopen(req, timeout=30) as response:

@@ -8,6 +8,7 @@
 - Added a LAN open access switch. Requests without a token act as the configured caller only from local network addresses. Existing `unauthenticated_caller` configurations stay on.
 - Added optional deletion of expired artifact files, off by default.
 - Quota is returned when a request fails because of the provider or the gateway, and `job_status` signs download links on every call.
+- Fixed the gateway reporting the version of its first start after an upgrade. The version now comes from `pyproject.toml`, and `server.version` in YAML or saved settings is ignored.
 - Fixed SQLite errors under concurrent requests.
 - Fixed revoked high-risk tools and unused Matrix accounts staying active after saving. Reserved agent names and duplicate tokens are now rejected.
 - Denied, invalid and unknown tool calls are now audited, and denied calls no longer take a job slot.
