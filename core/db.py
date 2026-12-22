@@ -1,11 +1,19 @@
 from __future__ import annotations
 
 import sqlite3
+from collections import deque
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
+from typing import Any
 
 from core.time import utc_now_iso
 
 SCHEMA_VERSION = 2
+
+# Only reached when a thread leaves a transaction open: waiters then fail instead of hanging forever.
+CONNECTION_WAIT_SECONDS = 60
 
 MIGRATIONS: list[tuple[int, str, str]] = [
     (
@@ -121,10 +129,141 @@ MIGRATIONS: list[tuple[int, str, str]] = [
 ]
 
 
+class SerializedConnection(sqlite3.Connection):
+    """A connection that request threads can share.
+
+    One thread at a time uses the connection. A thread keeps it for a whole `with conn:` block and,
+    outside one, from the statement that opens a transaction until `commit()` or `rollback()`.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self._lock = RLock()
+        self._holds_transaction = False
+        self._closed = False
+        super().__init__(*args, **kwargs)
+
+    def _acquire(self) -> None:
+        if not self._lock.acquire(timeout=CONNECTION_WAIT_SECONDS):
+            raise sqlite3.OperationalError("database is locked by another thread")
+
+    def _release(self) -> None:
+        """Give back one lock level, keeping an extra level for as long as a transaction is open."""
+        try:
+            in_transaction = not self._closed and self.in_transaction
+            if in_transaction and not self._holds_transaction:
+                self._lock.acquire()
+                self._holds_transaction = True
+            elif self._holds_transaction and not in_transaction:
+                self._holds_transaction = False
+                self._lock.release()
+        finally:
+            self._lock.release()
+
+    @contextmanager
+    def exclusive(self) -> Iterator[None]:
+        self._acquire()
+        try:
+            yield
+        finally:
+            self._release()
+
+    def __enter__(self) -> SerializedConnection:
+        self._acquire()
+        try:
+            return super().__enter__()
+        except BaseException:
+            self._release()
+            raise
+
+    def __exit__(self, *exc_info: Any) -> bool:
+        try:
+            return super().__exit__(*exc_info)
+        finally:
+            self._release()
+
+    def cursor(self, factory: type[sqlite3.Cursor] | None = None) -> sqlite3.Cursor:
+        return super().cursor(factory or BufferedCursor)
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql: str, parameters: Iterable[Any], /) -> sqlite3.Cursor:
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, script: str, /) -> sqlite3.Cursor:
+        return self.cursor().executescript(script)
+
+    def commit(self) -> None:
+        with self.exclusive():
+            super().commit()
+
+    def rollback(self) -> None:
+        with self.exclusive():
+            super().rollback()
+
+    def backup(self, target: sqlite3.Connection, **kwargs: Any) -> None:
+        with self.exclusive():
+            super().backup(target, **kwargs)
+
+    def close(self) -> None:
+        with self.exclusive():
+            super().close()
+            self._closed = True
+
+
+class BufferedCursor(sqlite3.Cursor):
+    """Reads all rows before releasing the connection.
+
+    SQLite steps through a result lazily and caches statements per connection, so rows fetched
+    after the lock is gone could be consumed or reset by another thread running the same query.
+    """
+
+    def __init__(self, connection: SerializedConnection) -> None:
+        super().__init__(connection)
+        self._rows: deque[Any] = deque()
+
+    def _run(self, method: Any, *args: Any) -> BufferedCursor:
+        with self.connection.exclusive():
+            self._rows.clear()
+            method(*args)
+            if self.description is not None:
+                self._rows.extend(super().fetchall())
+        return self
+
+    def execute(self, sql: str, parameters: Any = (), /) -> BufferedCursor:
+        return self._run(super().execute, sql, parameters)
+
+    def executemany(self, sql: str, parameters: Iterable[Any], /) -> BufferedCursor:
+        return self._run(super().executemany, sql, parameters)
+
+    def executescript(self, script: str, /) -> BufferedCursor:
+        return self._run(super().executescript, script)
+
+    def fetchone(self) -> Any:
+        return self._rows.popleft() if self._rows else None
+
+    def fetchmany(self, size: int | None = None) -> list[Any]:
+        count = self.arraysize if size is None else size
+        return [self._rows.popleft() for _ in range(min(count, len(self._rows)))]
+
+    def fetchall(self) -> list[Any]:
+        rows = list(self._rows)
+        self._rows.clear()
+        return rows
+
+    def __iter__(self) -> BufferedCursor:
+        return self
+
+    def __next__(self) -> Any:
+        if not self._rows:
+            raise StopIteration
+        return self._rows.popleft()
+
+
 def connect_database(path: str, *, wal: bool = True, busy_timeout_ms: int = 5000) -> sqlite3.Connection:
     db_path = Path(path)
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn = sqlite3.connect(db_path, check_same_thread=False, factory=SerializedConnection)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
     conn.execute("PRAGMA foreign_keys = ON")
