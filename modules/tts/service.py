@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from core.artifacts import artifact_download_url
+from core.background import Deadline
 from core.errors import GatewayError, INVALID_ARGUMENT, UNSUPPORTED_MEDIA_TYPE
 from modules.tts.providers.local_http import LocalHttpTTSProvider, MockTTSProvider
 from tools.result import success
@@ -38,7 +39,13 @@ class TTSSynthesisService:
         prepared = prepare_tts_synthesize(arguments, ctx)
         return self.synthesize_prepared(prepared, ctx)
 
-    def synthesize_prepared(self, prepared: PreparedTTSSynthesis, ctx: RequestContext) -> dict[str, Any]:
+    def synthesize_prepared(
+        self,
+        prepared: PreparedTTSSynthesis,
+        ctx: RequestContext,
+        deadline: Deadline | None = None,
+    ) -> dict[str, Any]:
+        deadline = deadline or Deadline.unlimited()
         tts_config = ctx.config.modules.get("tts", {})
         response = self.provider.synthesize(
             text=prepared.text,
@@ -53,22 +60,23 @@ class TTSSynthesisService:
         if response.mime_type != MIME_BY_FORMAT[prepared.output_format]:
             raise GatewayError(UNSUPPORTED_MEDIA_TYPE, "tts provider returned a different audio format", retryable=False)
 
-        artifact = ctx.artifacts.create_from_bytes(
-            kind="audio",
-            mime_type=response.mime_type,
-            extension=EXTENSION_BY_MIME[response.mime_type],
-            data=response.data,
-            owner=ctx.caller,
-            source_tool="tts_synthesize",
-            source_job_id=ctx.job_id,
-            metadata={
-                "provider": response.provider,
-                "voice": response.voice,
-                "language": response.language,
-                "format": response.format,
-                "speed": prepared.speed,
-            },
-        )
+        with deadline.saving():
+            artifact = ctx.artifacts.create_from_bytes(
+                kind="audio",
+                mime_type=response.mime_type,
+                extension=EXTENSION_BY_MIME[response.mime_type],
+                data=response.data,
+                owner=ctx.caller,
+                source_tool="tts_synthesize",
+                source_job_id=ctx.job_id,
+                metadata={
+                    "provider": response.provider,
+                    "voice": response.voice,
+                    "language": response.language,
+                    "format": response.format,
+                    "speed": prepared.speed,
+                },
+            )
         return success(
             request_id=ctx.request_id,
             artifact=artifact.to_metadata(download_url=artifact_download_url(ctx.config, artifact, ctx.metadata)),

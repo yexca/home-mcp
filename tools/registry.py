@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from core.errors import GatewayError, INVALID_ARGUMENT
+from tools.validation import clip_client_text
 
 FORBIDDEN_SCHEMA_KEYS = {"api_key", "token", "base_url", "authorization", "access_token", "path"}
 TOOL_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -38,10 +39,10 @@ class ToolRegistry:
         self._tools[definition.name] = definition
 
     def get(self, name: str) -> ToolDefinition:
-        try:
-            return self._tools[name]
-        except KeyError as exc:
-            raise GatewayError(INVALID_ARGUMENT, f"unknown tool: {name}") from exc
+        definition = self._tools.get(name) if isinstance(name, str) else None
+        if definition is None:
+            raise GatewayError(INVALID_ARGUMENT, f"unknown tool: {clip_client_text(name)}")
+        return definition
 
     def copy(self) -> ToolRegistry:
         registry = ToolRegistry()

@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.audit import SUMMARY_TEXT_KEYS
 from core.errors import GatewayError, INVALID_ARGUMENT
+
+MAX_CLIENT_TEXT_CHARS = 64
+MAX_REJECTED_FIELDS = 30
 
 _TYPE_MAP = {
     "object": dict,
@@ -28,12 +32,50 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> dic
     if not additional:
         for field in arguments:
             if field not in properties:
-                raise GatewayError(INVALID_ARGUMENT, f"unknown argument: {field}")
+                raise GatewayError(INVALID_ARGUMENT, f"unknown argument: {clip_client_text(field)}")
     for field, spec in properties.items():
         if field not in arguments:
             continue
         _validate_value(field, arguments[field], spec)
     return arguments
+
+
+def clip_client_text(value: Any) -> str:
+    """Make a client-supplied name safe to store and echo: bounded length, always encodable."""
+    text = value if isinstance(value, str) else f"<{type(value).__name__}>"
+    if len(text) > MAX_CLIENT_TEXT_CHARS:
+        text = text[: MAX_CLIENT_TEXT_CHARS - 3] + "..."
+    # JSON can carry lone surrogates, which SQLite cannot store.
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def summarize_rejected_arguments(schema: dict[str, Any], arguments: Any) -> dict[str, Any]:
+    """Describe arguments that never passed validation, for the audit log.
+
+    They are raw client input of any size and shape. Short values of declared fields are kept
+    because they explain the rejection; anything else is reduced to its type and length.
+    """
+    if not isinstance(arguments, dict):
+        return {"arguments": _describe_shape(arguments)}
+    declared = schema.get("properties", {})
+    summary: dict[str, Any] = {}
+    for field, value in list(arguments.items())[:MAX_REJECTED_FIELDS]:
+        keep = field in declared and (
+            # The audit log truncates prompt-like text itself, to the configured length.
+            field in SUMMARY_TEXT_KEYS or len(value) <= MAX_CLIENT_TEXT_CHARS
+            if isinstance(value, str)
+            else value is None or isinstance(value, (bool, int, float))
+        )
+        summary[clip_client_text(field)] = value if keep else _describe_shape(value)
+    if len(arguments) > MAX_REJECTED_FIELDS:
+        summary["omitted_arguments"] = len(arguments) - MAX_REJECTED_FIELDS
+    return summary
+
+
+def _describe_shape(value: Any) -> dict[str, Any]:
+    if isinstance(value, (str, list, dict)):
+        return {"type": type(value).__name__, "length": len(value)}
+    return {"type": type(value).__name__}
 
 
 def _validate_value(field: str, value: Any, spec: dict[str, Any]) -> None:

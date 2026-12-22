@@ -4,13 +4,13 @@ import base64
 import binascii
 import logging
 import socket
-import time
 from dataclasses import dataclass
 from typing import Any
 from urllib import error, request
 from urllib.parse import urlparse
 
 from core.artifacts import artifact_download_url
+from core.background import Deadline
 from core.errors import GatewayError, INVALID_ARGUMENT, PROVIDER_TIMEOUT, PROVIDER_UNAVAILABLE, UNSUPPORTED_MEDIA_TYPE
 from modules.image.providers import ImageProvider, create_image_provider
 from modules.image.providers.openai_compatible import (
@@ -52,26 +52,17 @@ class PreparedImageGenerate:
 
 
 @dataclass(frozen=True, slots=True)
-class ImageDeadline:
-    expires_at: float
-
-    @classmethod
-    def after(cls, seconds: float) -> "ImageDeadline":
-        return cls(time.monotonic() + seconds)
-
-    def remaining_seconds(self) -> float:
-        return self.expires_at - time.monotonic()
-
-    def check(self) -> None:
-        if self.remaining_seconds() <= 0:
-            raise GatewayError(
-                PROVIDER_TIMEOUT,
-                "image job exceeded gateway deadline or was abandoned during restart",
-                retryable=True,
-            )
+class PreparedImageEdit:
+    prompt: str
+    images: list[ProviderEditImage]
+    image_artifact_ids: list[str]
+    n: int
+    size: str
+    quality: str
+    output_format: str
 
 
-class _ImageGenerationBase:
+class ImageGenerationService:
     def __init__(self, provider: ImageProvider, downloader: Any | None = None) -> None:
         self.provider = provider
         self.downloader = downloader or download_image_url
@@ -84,11 +75,10 @@ class _ImageGenerationBase:
         self,
         prepared: PreparedImageGenerate,
         ctx: RequestContext,
-        deadline: ImageDeadline | None = None,
+        deadline: Deadline | None = None,
     ) -> dict[str, Any]:
-        image_config = ctx.config.modules.get("image", {})
-        if deadline:
-            deadline.check()
+        deadline = deadline or Deadline.unlimited()
+        deadline.check()
         response = self.provider.generate(
             prompt=prepared.prompt,
             n=prepared.n,
@@ -97,28 +87,84 @@ class _ImageGenerationBase:
             output_format=prepared.output_format,
         )
         logger.info("image provider response received", extra={"request_id": ctx.request_id, "job_id": ctx.job_id})
-        if deadline:
-            deadline.check()
+        return self._persist(response, prepared, ctx, deadline, source_tool="image_generate")
+
+    async def edit(self, arguments: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
+        prepared = prepare_image_edit(arguments, ctx)
+        return self.edit_prepared(prepared, ctx)
+
+    def edit_prepared(
+        self,
+        prepared: PreparedImageEdit,
+        ctx: RequestContext,
+        deadline: Deadline | None = None,
+    ) -> dict[str, Any]:
+        deadline = deadline or Deadline.unlimited()
+        deadline.check()
+        response = self.provider.edit(
+            prompt=prepared.prompt,
+            images=prepared.images,
+            n=prepared.n,
+            size=prepared.size,
+            quality=prepared.quality,
+            output_format=prepared.output_format,
+        )
+        logger.info("image provider response received", extra={"request_id": ctx.request_id, "job_id": ctx.job_id})
+        return self._persist(
+            response,
+            prepared,
+            ctx,
+            deadline,
+            source_tool="image_edit",
+            extra_metadata={"input_artifact_ids": prepared.image_artifact_ids},
+        )
+
+    def _persist(
+        self,
+        response: ProviderImageResponse,
+        prepared: PreparedImageGenerate | PreparedImageEdit,
+        ctx: RequestContext,
+        deadline: Deadline,
+        *,
+        source_tool: str,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         return _persist_image_outputs(
             response=response,
             output_format=prepared.output_format,
-            image_config=image_config,
+            image_config=ctx.config.modules.get("image", {}),
             downloader=self.downloader,
             ctx=ctx,
             provider_model=self.provider.model,
-            source_tool="image_generate",
+            source_tool=source_tool,
             size=prepared.size,
             quality=prepared.quality,
             deadline=deadline,
+            extra_metadata=extra_metadata,
         )
 
 
 def prepare_image_generate(arguments: dict[str, Any], ctx: RequestContext) -> PreparedImageGenerate:
+    options = _validated_image_options(arguments, ctx, "image_generate")
+    _charge_image_quota(ctx, "image_generate")
+    return PreparedImageGenerate(**options)
+
+
+def prepare_image_edit(arguments: dict[str, Any], ctx: RequestContext) -> PreparedImageEdit:
+    image_config = ctx.config.modules.get("image", {})
+    options = _validated_image_options(arguments, ctx, "image_edit")
+    artifact_ids = _validated_image_artifact_ids(arguments, image_config)
+    images = _load_edit_input_images(artifact_ids, ctx, image_config)
+    _charge_image_quota(ctx, "image_edit")
+    return PreparedImageEdit(images=images, image_artifact_ids=artifact_ids, **options)
+
+
+def _validated_image_options(arguments: dict[str, Any], ctx: RequestContext, tool_name: str) -> dict[str, Any]:
     image_config = ctx.config.modules.get("image", {})
     prompt = _validated_prompt(arguments.get("prompt", ""), int(image_config.get("max_prompt_chars", 4000)))
     n = int(arguments.get("n", 1))
     if n != 1:
-        raise GatewayError(INVALID_ARGUMENT, "n must be 1 for image_generate")
+        raise GatewayError(INVALID_ARGUMENT, f"n must be 1 for {tool_name}")
     size = _validated_size(arguments.get("size", image_config.get("default_size", "auto")), image_config)
     quality = _validated_member(arguments.get("quality", image_config.get("default_quality", "auto")), image_config.get("allowed_qualities", ["auto"]), "quality")
     output_format = _validated_member(
@@ -126,63 +172,15 @@ def prepare_image_generate(arguments: dict[str, Any], ctx: RequestContext) -> Pr
         image_config.get("allowed_output_formats", ["png", "jpeg", "webp"]),
         "output_format",
     )
+    return {"prompt": prompt, "n": n, "size": size, "quality": quality, "output_format": output_format}
+
+
+def _charge_image_quota(ctx: RequestContext, tool_name: str) -> None:
     ctx.limits.check(
-        f"image_generate:{ctx.caller.caller_id}:day",
+        f"{tool_name}:{ctx.caller.caller_id}:day",
         limit=int(ctx.config.limits.get("image_jobs_per_caller_per_day", 20)),
         window_seconds=int(ctx.config.limits.get("image_rate_window_seconds", 86400)),
     )
-    return PreparedImageGenerate(
-        prompt=prompt,
-        n=n,
-        size=size,
-        quality=quality,
-        output_format=output_format,
-    )
-
-
-class ImageGenerationService(_ImageGenerationBase):
-    async def edit(self, arguments: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
-        image_config = ctx.config.modules.get("image", {})
-        prompt = _validated_prompt(arguments.get("prompt", ""), int(image_config.get("max_prompt_chars", 4000)))
-        n = int(arguments.get("n", 1))
-        if n != 1:
-            raise GatewayError(INVALID_ARGUMENT, "n must be 1 for image_edit")
-        size = _validated_size(arguments.get("size", image_config.get("default_size", "auto")), image_config)
-        quality = _validated_member(arguments.get("quality", image_config.get("default_quality", "auto")), image_config.get("allowed_qualities", ["auto"]), "quality")
-        output_format = _validated_member(
-            arguments.get("output_format", image_config.get("default_output_format", "png")),
-            image_config.get("allowed_output_formats", ["png", "jpeg", "webp"]),
-            "output_format",
-        )
-        artifact_ids = _validated_image_artifact_ids(arguments, image_config)
-        input_images = _load_edit_input_images(artifact_ids, ctx, image_config)
-
-        ctx.limits.check(
-            f"image_edit:{ctx.caller.caller_id}:day",
-            limit=int(ctx.config.limits.get("image_jobs_per_caller_per_day", 20)),
-            window_seconds=int(ctx.config.limits.get("image_rate_window_seconds", 86400)),
-        )
-        response = self.provider.edit(
-            prompt=prompt,
-            images=input_images,
-            n=n,
-            size=size,
-            quality=quality,
-            output_format=output_format,
-        )
-
-        return _persist_image_outputs(
-            response=response,
-            output_format=output_format,
-            image_config=image_config,
-            downloader=self.downloader,
-            ctx=ctx,
-            provider_model=self.provider.model,
-            source_tool="image_edit",
-            size=size,
-            quality=quality,
-            extra_metadata={"input_artifact_ids": artifact_ids},
-        )
 
 
 async def image_generate(arguments: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
@@ -206,17 +204,14 @@ def _persist_image_outputs(
     source_tool: str,
     size: str,
     quality: str,
+    deadline: Deadline,
     extra_metadata: dict[str, Any] | None = None,
-    deadline: ImageDeadline | None = None,
 ) -> dict[str, Any]:
     artifacts = []
     response_types: list[str] = []
     for item in response.outputs:
-        if deadline:
-            deadline.check()
+        deadline.check()
         downloaded = _resolve_output(item, output_format, image_config, downloader)
-        if deadline:
-            deadline.check()
         metadata = {
             "provider": "openai_compatible",
             "model": provider_model,
@@ -234,16 +229,17 @@ def _persist_image_outputs(
             metadata["usage"] = response.usage
         if item.revised_prompt:
             metadata["revised_prompt"] = item.revised_prompt
-        artifact = ctx.artifacts.create_from_bytes(
-            kind="image",
-            mime_type=downloaded.mime_type,
-            extension=EXTENSION_BY_MIME[downloaded.mime_type],
-            data=downloaded.data,
-            owner=ctx.caller,
-            source_tool=source_tool,
-            source_job_id=ctx.job_id,
-            metadata=metadata,
-        )
+        with deadline.saving():
+            artifact = ctx.artifacts.create_from_bytes(
+                kind="image",
+                mime_type=downloaded.mime_type,
+                extension=EXTENSION_BY_MIME[downloaded.mime_type],
+                data=downloaded.data,
+                owner=ctx.caller,
+                source_tool=source_tool,
+                source_job_id=ctx.job_id,
+                metadata=metadata,
+            )
         artifacts.append(artifact.to_metadata(download_url=artifact_download_url(ctx.config, artifact, ctx.metadata)))
         response_types.append(item.response_type)
 

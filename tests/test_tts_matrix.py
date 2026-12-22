@@ -12,8 +12,6 @@ from urllib.parse import unquote
 from core.errors import ARTIFACT_FORBIDDEN, INVALID_ARGUMENT, POLICY_DENIED, PROVIDER_TIMEOUT, UNSUPPORTED_MEDIA_TYPE
 from core.ids import new_request_id
 from core.policy import CallerIdentity
-from core.time import utc_now
-from modules.tts.background import reconcile_stale_tts_jobs
 from modules.matrix.providers.http_client import MatrixHttpClient
 from modules.tts.providers.local_http import LocalHttpTTSProvider, ProviderAudioResponse
 from modules.tts.service import TTSSynthesisService
@@ -251,38 +249,6 @@ class TTSSynthesisTests(unittest.TestCase):
             server.server_close()
 
         self.assertEqual(job.error_code, PROVIDER_TIMEOUT)
-        self.assertEqual(audit["status"], "failed")
-        self.assertEqual(audit["error_code"], PROVIDER_TIMEOUT)
-
-    def test_stale_tts_jobs_are_reconciled(self) -> None:
-        services, _, _ = fresh_phase4_gateway()
-        services.config.raw["modules"]["tts"]["total_timeout_seconds"] = 1
-        job = services.jobs.create(
-            request_id="req_stale",
-            caller_id="host_assistant",
-            tool_name="tts_synthesize",
-            input_summary={"text": {"prefix": "hello", "length": 5}},
-        )
-        services.jobs.mark_running(job.id)
-        audit_id = services.audit.start(
-            request_id="req_stale",
-            job_id=job.id,
-            caller_id="host_assistant",
-            tool_name="tts_synthesize",
-            risk_level="medium",
-            arguments={"text": "hello"},
-        )
-        old = (utc_now().replace(year=2000)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        with services.artifacts.conn:
-            services.artifacts.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (old, job.id))
-
-        reconciled = reconcile_stale_tts_jobs(services)
-        updated = services.jobs.get(job.id, CallerIdentity("host_assistant", "admin", True))
-        audit = services.artifacts.conn.execute("SELECT status, error_code FROM audit_events WHERE id = ?", (audit_id,)).fetchone()
-
-        self.assertEqual(reconciled, [job.id])
-        self.assertEqual(updated.status, "failed")
-        self.assertEqual(updated.error_code, PROVIDER_TIMEOUT)
         self.assertEqual(audit["status"], "failed")
         self.assertEqual(audit["error_code"], PROVIDER_TIMEOUT)
 

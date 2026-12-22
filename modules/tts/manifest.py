@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from app.config import Settings
-from modules.tts.background import reconcile_stale_tts_jobs, tts_synthesize_background
+from modules.tts.background import TTS_SYNTHESIZE
 from modules.tts.schemas import TTS_SYNTHESIZE_INPUT_SCHEMA, TTS_SYNTHESIZE_OUTPUT_SCHEMA
 from modules.tts.service import tts_synthesize
 from tools.registry import ToolDefinition, ToolRegistry
-from transport.request_context import CoreServices
 
 
 def register_tts_tools(registry: ToolRegistry, settings: Settings) -> None:
@@ -22,13 +21,9 @@ def register_tts_tools(registry: ToolRegistry, settings: Settings) -> None:
             risk_level="medium",
             handler=tts_synthesize,
             creates_job=True,
-            background_handler=tts_synthesize_background,
+            background_handler=TTS_SYNTHESIZE.start,
         )
     )
 
 
 register_tools = register_tts_tools
-
-
-def startup_reconcile(services: CoreServices, settings: Settings) -> None:
-    reconcile_stale_tts_jobs(services)

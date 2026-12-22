@@ -156,25 +156,6 @@ class JobManager:
                 (error_code, error_message, now, now, job_id),
             )
 
-    def mark_stale_failed(
-        self,
-        *,
-        tool_name: str,
-        stale_before: str,
-        error_code: str,
-        error_message: str,
-    ) -> list[str]:
-        rows = self.conn.execute(
-            """
-            SELECT id FROM jobs
-            WHERE tool_name = ?
-              AND status NOT IN ('succeeded', 'failed', 'canceled')
-              AND updated_at < ?
-            """,
-            (tool_name, stale_before),
-        ).fetchall()
-        return self._fail_jobs([row["id"] for row in rows], error_code, error_message)
-
     def mark_abandoned_failed(self, *, error_code: str, error_message: str) -> list[str]:
         """Fail every unfinished job. Jobs only run inside the gateway process, so none survive a restart."""
         rows = self.conn.execute(

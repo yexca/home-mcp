@@ -12,8 +12,6 @@ from urllib import error
 from core.errors import INVALID_ARGUMENT, PROVIDER_TIMEOUT, PROVIDER_UNAVAILABLE
 from core.ids import new_request_id
 from core.policy import CallerIdentity
-from core.time import utc_now
-from modules.localimage.background import reconcile_stale_localimage_jobs
 from modules.localimage.providers.comfyui import ComfyUIProvider
 from modules.localimage.service import LocalImageGenerationService, prepare_local_image_generate
 from tests.helpers import fresh_localimage_gateway
@@ -231,38 +229,6 @@ class LocalImageGenerateTests(unittest.TestCase):
 
         self.assertEqual(job.status, "failed")
         self.assertEqual(job.error_code, PROVIDER_TIMEOUT)
-
-    def test_stale_local_image_jobs_are_reconciled(self) -> None:
-        services, _, _ = fresh_localimage_gateway()
-        services.config.raw["modules"]["localimage"]["total_timeout_seconds"] = 1
-        job = services.jobs.create(
-            request_id="req_stale",
-            caller_id="host_assistant",
-            tool_name="local_image_generate",
-            input_summary={"prompt": {"prefix": "draw", "length": 4}},
-        )
-        services.jobs.mark_running(job.id)
-        audit_id = services.audit.start(
-            request_id="req_stale",
-            job_id=job.id,
-            caller_id="host_assistant",
-            tool_name="local_image_generate",
-            risk_level="medium",
-            arguments={"prompt": "draw"},
-        )
-        old = (utc_now().replace(year=2000)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-        with services.artifacts.conn:
-            services.artifacts.conn.execute("UPDATE jobs SET updated_at = ? WHERE id = ?", (old, job.id))
-
-        reconciled = reconcile_stale_localimage_jobs(services)
-        updated = services.jobs.get(job.id, CallerIdentity("host_assistant", "admin", True))
-        audit = services.artifacts.conn.execute("SELECT status, error_code FROM audit_events WHERE id = ?", (audit_id,)).fetchone()
-
-        self.assertEqual(reconciled, [job.id])
-        self.assertEqual(updated.status, "failed")
-        self.assertEqual(updated.error_code, PROVIDER_TIMEOUT)
-        self.assertEqual(audit["status"], "failed")
-        self.assertEqual(audit["error_code"], PROVIDER_TIMEOUT)
 
 
 class ComfyUIProviderTests(unittest.TestCase):

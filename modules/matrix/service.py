@@ -169,6 +169,8 @@ def _check_room_rate_limit(room_id: str, ctx: RequestContext) -> None:
         f"matrix:{room_id}:minute",
         limit=int(ctx.config.limits.get("matrix_messages_per_room_per_minute", 5)),
         window_seconds=int(ctx.config.limits.get("matrix_rate_window_seconds", 60)),
+        # A send-rate throttle, not a quota: failed sends count so a struggling homeserver is not hammered.
+        refundable=False,
     )
 
 
