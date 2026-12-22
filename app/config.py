@@ -158,28 +158,42 @@ def _apply_agent_config_fragments(data: dict[str, Any]) -> None:
     declared, enabled_agents = _enabled_agents(data)
     if not declared:
         return
-    enabled_set = set(enabled_agents)
     config_dir = Path(str(data.get("agents", {}).get("config_dir", "config/agent")))
-    _prune_disabled_agent_config(data, _configured_agent_names(data) | (_discover_agent_fragment_names(config_dir) - enabled_set))
+    fragments = data.setdefault("_agent_fragments", {})
     for agent_name in enabled_agents:
-        stored = data.get("_agent_fragments", {})
-        if agent_name in stored:
-            _merge_agent_fragment(data, agent_name, stored[agent_name])
+        if agent_name in fragments:
             continue
         fragment_path = config_dir / f"config.agent.{agent_name}.yaml"
         if not fragment_path.is_file():
             raise ValueError(f"missing enabled agent config: {fragment_path}")
-        fragment = _load_yaml(fragment_path)
-        data.setdefault("_agent_fragments", {})[agent_name] = fragment
-        _merge_agent_fragment(data, agent_name, fragment)
+        fragments[agent_name] = _load_yaml(fragment_path)
     # Retain disabled agents for management after the one-time YAML import.
-    if "_agent_fragments" not in data:
-        data["_agent_fragments"] = {}
     if config_dir.is_dir():
         for path in config_dir.glob("config.agent.*.yaml"):
             name = path.name.removeprefix("config.agent.").removesuffix(".yaml")
-            if name not in data["_agent_fragments"] and not data.get("_sqlite_managed"):
-                data["_agent_fragments"][name] = _load_yaml(path)
+            if name not in fragments and not data.get("_sqlite_managed"):
+                fragments[name] = _load_yaml(path)
+    rebuild_agent_config(data)
+
+
+def rebuild_agent_config(data: dict[str, Any]) -> None:
+    """Derive the callers, grants and Matrix accounts of all agents from their fragments.
+
+    Startup and WebUI saves share this. Clearing the previous result first is what makes a
+    revoked grant or an unused Matrix account disappear on save rather than on restart.
+    """
+    declared, enabled_agents = _enabled_agents(data)
+    if not declared:
+        return
+    fragments = data.get("_agent_fragments", {})
+    _clear_agent_config(data, set(enabled_agents), set(fragments) - set(enabled_agents))
+    # An account kept for a built-in caller must not carry over old values, such as a homeserver
+    # that is now blank. Accounts shared by several agents still combine their settings below.
+    accounts = _section(_section(_section(data, "modules"), "matrix"), "accounts")
+    for agent_name in enabled_agents:
+        accounts.pop(_matrix_account_name(agent_name, fragments[agent_name].get("matrix")), None)
+    for agent_name in enabled_agents:
+        _merge_agent_fragment(data, agent_name, fragments[agent_name])
 
 
 def _enabled_agents(data: dict[str, Any]) -> tuple[bool, tuple[str, ...]]:
@@ -206,70 +220,41 @@ def _enabled_agents(data: dict[str, Any]) -> tuple[bool, tuple[str, ...]]:
     return True, tuple(agents)
 
 
-def _discover_agent_fragment_names(config_dir: Path) -> set[str]:
-    names: set[str] = set()
-    if config_dir.is_dir():
-        for path in config_dir.glob("config.agent.*.yaml"):
-            suffix = path.name.removeprefix("config.agent.").removesuffix(".yaml")
-            if suffix:
-                names.add(suffix)
-    return names
-
-
-def _configured_agent_names(data: dict[str, Any]) -> set[str]:
-    agent_names: set[str] = set()
-    callers = data.get("callers", {})
-    if isinstance(callers, dict):
-        agent_names |= {name for name in callers if _is_agent_managed_caller(name)}
-    policy = data.get("policy", {})
-    high_risk = policy.get("high_risk_allowed_callers", {}) if isinstance(policy, dict) else {}
-    if isinstance(high_risk, dict):
-        agent_names |= {name for name in high_risk if _is_agent_managed_caller(name)}
-    matrix = data.get("modules", {}).get("matrix", {}) if isinstance(data.get("modules"), dict) else {}
-    if isinstance(matrix, dict):
-        caller_accounts = matrix.get("caller_accounts", {})
-        if isinstance(caller_accounts, dict):
-            agent_names |= {name for name in caller_accounts if _is_agent_managed_caller(name)}
-        accounts = matrix.get("accounts", {})
-        if isinstance(accounts, dict):
-            agent_names |= {name for name in accounts if _is_agent_managed_caller(name)}
-    return agent_names
-
-
 def _is_agent_managed_caller(name: Any) -> bool:
     return isinstance(name, str) and name not in {"host_assistant", "role_default"}
 
 
-def _prune_disabled_agent_config(data: dict[str, Any], disabled_agents: set[str]) -> None:
-    if not disabled_agents:
-        return
-    callers = data.get("callers", {})
-    if isinstance(callers, dict):
-        for agent_name in disabled_agents:
-            callers.pop(agent_name, None)
-    policy = data.get("policy", {})
-    if isinstance(policy, dict):
-        high_risk = policy.get("high_risk_allowed_callers", {})
-        if isinstance(high_risk, dict):
-            for agent_name in disabled_agents:
-                high_risk.pop(agent_name, None)
-    matrix = data.get("modules", {}).get("matrix", {}) if isinstance(data.get("modules"), dict) else {}
-    if isinstance(matrix, dict):
-        caller_accounts = matrix.get("caller_accounts", {})
-        if isinstance(caller_accounts, dict):
-            for caller_id, account_name in list(caller_accounts.items()):
-                if isinstance(account_name, str) and account_name in disabled_agents and caller_id not in disabled_agents:
-                    caller_accounts.pop(caller_id, None)
-            for agent_name in disabled_agents:
-                account_name = caller_accounts.pop(agent_name, agent_name)
-                if isinstance(account_name, str):
-                    accounts = matrix.get("accounts", {})
-                    if isinstance(accounts, dict):
-                        accounts.pop(account_name, None)
-        accounts = matrix.get("accounts", {})
-        if isinstance(accounts, dict):
-            for agent_name in disabled_agents:
-                accounts.pop(agent_name, None)
+def _clear_agent_config(data: dict[str, Any], enabled: set[str], disabled: set[str]) -> None:
+    policy = _section(data, "policy")
+    matrix = _section(_section(data, "modules"), "matrix")
+    caller_accounts = _section(matrix, "caller_accounts")
+    accounts = _section(matrix, "accounts")
+    derived = (_section(data, "callers"), _section(policy, "high_risk_allowed_callers"), caller_accounts)
+
+    agents = {name for name in enabled.union(disabled, *derived) if _is_agent_managed_caller(name)}
+    for section in derived:
+        for agent_name in agents:
+            section.pop(agent_name, None)
+    # Only built-in callers are left in the mapping. They may share the account of an enabled
+    # agent, but not one that belongs to a disabled agent.
+    for caller_id, account_name in list(caller_accounts.items()):
+        if account_name in agents - enabled:
+            del caller_accounts[caller_id]
+    in_use = {name for name in caller_accounts.values() if isinstance(name, str)}
+    for account_name in list(accounts):
+        if _is_agent_managed_caller(account_name) and account_name not in in_use:
+            del accounts[account_name]
+
+
+def _matrix_account_name(agent_name: str, matrix: Any) -> str | None:
+    if not isinstance(matrix, dict) or not matrix.get("enabled", False):
+        return None
+    return _configured_env_name(matrix.get("account")) or agent_name
+
+
+def _section(data: dict[str, Any], key: str) -> dict[str, Any]:
+    value = data.get(key)
+    return value if isinstance(value, dict) else {}
 
 
 def _merge_agent_fragment(data: dict[str, Any], agent_name: str, fragment: dict[str, Any]) -> None:
@@ -310,10 +295,10 @@ def _merge_agent_fragment(data: dict[str, Any], agent_name: str, fragment: dict[
         matrix = {}
     if not isinstance(matrix, dict):
         raise ValueError(f"agent matrix config must be an object: {agent_name}")
-    if bool(matrix.get("enabled", False)):
+    account_name = _matrix_account_name(agent_name, matrix)
+    if account_name:
         matrix_config = data.setdefault("modules", {}).setdefault("matrix", {})
         matrix_config["enabled"] = True
-        account_name = _configured_env_name(matrix.get("account")) or agent_name
         matrix_config.setdefault("caller_accounts", {})[agent_name] = account_name
         account_config = matrix_config.setdefault("accounts", {}).setdefault(account_name, {})
         if _configured_env_name(matrix.get("homeserver")):

@@ -90,9 +90,24 @@ url = "http://home-mcp:8787/mcp"
 deferred_loading = true
 ```
 
+## LAN Access Without A Token
+
+Clients normally send a caller token (`Authorization: Bearer <token>`). To let devices on your local network connect without one, open **Settings** in the WebUI and turn on **LAN access without a token**. It applies on save.
+
+- Requests without a token from loopback, private, link-local or `100.64.0.0/10` (Tailscale and similar) addresses run as the **Caller for requests without credentials**. If that field is blank, they run as `host_assistant`.
+- `host_assistant` is an administrator. With it, every device on the LAN has administrator privileges, including high-risk tools. Enter `role_default` or an agent name to grant less.
+- When the switch is off, requests without a token are `anonymous`, whatever the caller field says.
+- A request with a wrong token is never treated as a request without one.
+
+If you set the caller for requests without credentials before this switch existed, access stays on after upgrading. It stays off if the field was blank.
+
+**Do not expose the port to the internet while this is on.** The address check looks only at the connection the gateway receives. With Docker port mapping that is usually the Docker bridge address, and behind a reverse proxy it is the proxy's address, so requests from outside can look local. `X-Forwarded-For` is not used. Limit who can reach the port with your router or firewall, and add authentication in the reverse proxy if you use one.
+
 ## Agent Setup
 
 Use the WebUI Matrix page to add, remove, and edit agents. Caller tokens, Matrix account credentials and permissions are stored in SQLite.
+
+Every caller needs its own token, and an agent cannot be named `host_assistant`, `role_default` or `anonymous`. Revoking high-risk tools, turning off an agent's Matrix account or changing its account name applies on save. The old Matrix account and its token are removed unless another caller still uses them.
 
 For legacy configuration import on the first startup, `config/config.yaml` can declare:
 

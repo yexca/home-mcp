@@ -2,9 +2,57 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from ipaddress import IPv6Address, ip_address, ip_network
 from typing import Any
 
 from core.errors import GatewayError, POLICY_DENIED
+
+DEFAULT_LAN_CALLER = "host_assistant"
+# Listed explicitly: ipaddress.is_private also covers documentation and reserved ranges,
+# and its definition differs between Python versions.
+LAN_NETWORKS = tuple(
+    ip_network(network)
+    for network in (
+        "127.0.0.0/8", "::1/128",  # loopback
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",  # private
+        "169.254.0.0/16", "fe80::/10",  # link-local
+        "100.64.0.0/10",  # shared address space, used by Tailscale and similar overlays
+    )
+)
+
+
+def is_lan_address(remote_addr: str | None) -> bool:
+    """Whether a connection's peer address is local. Unknown addresses are not."""
+    try:
+        address = ip_address(remote_addr or "")
+    except ValueError:
+        return False
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return any(address in network for network in LAN_NETWORKS)
+
+
+def lan_open_access_enabled(policy: dict[str, Any]) -> bool:
+    """Effective state of policy.lan_open_access.
+
+    Configurations saved before this switch existed have no value for it. They keep their
+    behavior: a configured unauthenticated_caller already meant open access.
+    """
+    value = policy.get("lan_open_access")
+    if value is None or value == "":
+        return bool(policy.get("unauthenticated_caller"))
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return bool(value)
+
+
+def lan_caller_id(policy: dict[str, Any]) -> str:
+    """Caller used for LAN requests without credentials while open access is on."""
+    return str(policy.get("unauthenticated_caller") or DEFAULT_LAN_CALLER)
+
+
+def caller_token(spec: dict[str, Any]) -> str:
+    return spec.get("token") or os.getenv(spec.get("token_env") or "") or ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,31 +92,27 @@ class PolicyEngine:
             token = authorization[7:].strip()
         if token:
             for caller_id, spec in self.settings.callers.items():
-                expected = spec.get("token") or os.getenv(spec.get("token_env", ""))
+                expected = caller_token(spec)
                 if expected and token == expected:
-                    return CallerIdentity(
-                        caller_id=caller_id,
-                        role=spec.get("role", "role_play"),
-                        shared_artifact_read=bool(spec.get("shared_artifact_read", False)),
-                    )
+                    return self._configured_caller(caller_id)
         if trusted_connection_metadata and trusted_connection_metadata.get("caller") in self.settings.callers:
-            caller_id = trusted_connection_metadata["caller"]
-            spec = self.settings.callers[caller_id]
-            return CallerIdentity(
-                caller_id=caller_id,
-                role=spec.get("role", "role_play"),
-                shared_artifact_read=bool(spec.get("shared_artifact_read", False)),
-            )
-        # Temporary auth bypass: requests without an Authorization header act as the configured caller.
-        fallback_caller = self.settings.policy.get("unauthenticated_caller")
-        if not authorization and fallback_caller in self.settings.callers:
-            spec = self.settings.callers[fallback_caller]
-            return CallerIdentity(
-                caller_id=fallback_caller,
-                role=spec.get("role", "role_play"),
-                shared_artifact_read=bool(spec.get("shared_artifact_read", False)),
-            )
+            return self._configured_caller(trusted_connection_metadata["caller"])
+        # LAN open access applies only without an Authorization header, so a wrong token never
+        # gains access. remote_addr is the socket peer; forwarding headers are not trusted.
+        policy = self.settings.policy
+        if not authorization and lan_open_access_enabled(policy) and is_lan_address(remote_addr):
+            caller_id = lan_caller_id(policy)
+            if caller_id in self.settings.callers:
+                return self._configured_caller(caller_id)
         return CallerIdentity("anonymous", role="anonymous", shared_artifact_read=False)
+
+    def _configured_caller(self, caller_id: str) -> CallerIdentity:
+        spec = self.settings.callers[caller_id]
+        return CallerIdentity(
+            caller_id=caller_id,
+            role=spec.get("role", "role_play"),
+            shared_artifact_read=bool(spec.get("shared_artifact_read", False)),
+        )
 
     def evaluate(
         self,

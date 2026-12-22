@@ -6,6 +6,8 @@ import math
 import re
 from typing import Any
 
+from core.policy import lan_caller_id, lan_open_access_enabled
+
 
 FIELDS: dict[str, dict[str, Any]] = {}
 
@@ -49,7 +51,12 @@ for kind, zh in (("image", "图片"), ("audio", "音频"), ("document", "文档"
     _field(f"ARTIFACT_RETENTION_{kind.upper()}_DAYS", f"artifacts.retention_days.{kind}", "storage", f"{zh}有效期（天）", f"{kind.capitalize()} lifetime (days)", help_zh="仅影响新文件的过期时间；不会自动删除磁盘文件。", help_en="Sets expiry for new artifacts. Does not automatically delete files.")
 _field("AUDIT_PROMPT_SUMMARY_CHARS", "audit.prompt_summary_chars", "storage", "审计文本摘要上限（字符）", "Audit text summary length (characters)", minimum=0)
 _field("POLICY_DEFAULT_ALLOW", "policy.default_allow", "policy", "允许已认证调用者使用普通工具", "Allow authenticated callers to use regular tools", "boolean", help_zh="高风险工具仍需单独授权。", help_en="High-risk tools still require explicit grants.")
-_field("POLICY_UNAUTHENTICATED_CALLER", "policy.unauthenticated_caller", "policy", "无凭据请求使用的调用者", "Caller for requests without credentials", "string", default="", help_zh="留空时按 anonymous 身份处理；设置为 host_assistant 会赋予其管理员权限。", help_en="Blank uses anonymous identity. host_assistant grants administrator privileges.")
+# No default here: an absent value is derived by lan_open_access_enabled(). Filling in False would
+# silently turn off access for configurations saved before this switch existed.
+_field("POLICY_LAN_OPEN_ACCESS", "policy.lan_open_access", "policy", "局域网免认证", "LAN access without a token", "boolean",
+       help_zh="打开后，局域网内不带 token 的请求会以“无凭据请求使用的调用者”的身份执行；若该身份是管理员（例如 host_assistant），局域网内任何设备都有管理员权限。局域网指本机、私有网段、链路本地和 100.64.0.0/10（Tailscale 等）。关闭后，不带 token 的请求一律按 anonymous 处理。经过 Docker 端口映射或反向代理时，外部请求的来源也可能显示为内网地址，因此不要把端口暴露到公网。",
+       help_en="When on, requests from the local network without a token run as the \"Caller for requests without credentials\". If that caller is an administrator (such as host_assistant), every device on the LAN has administrator privileges. The LAN covers loopback, private, link-local and 100.64.0.0/10 (Tailscale and similar) addresses. When off, requests without a token are always anonymous. Behind Docker port mapping or a reverse proxy, outside requests can also appear to come from a private address, so do not expose the port to the internet.")
+_field("POLICY_UNAUTHENTICATED_CALLER", "policy.unauthenticated_caller", "policy", "无凭据请求使用的调用者", "Caller for requests without credentials", "string", default="", help_zh="仅在“局域网免认证”打开时生效。填写调用者 ID；留空时使用 host_assistant，即管理员权限。", help_en="Only used while \"LAN access without a token\" is on. Enter a caller ID; blank uses host_assistant, which has administrator privileges.")
 _field("POLICY_ANONYMOUS_ALLOWED_TOOLS", "policy.anonymous_allowed_tools", "policy", "匿名调用允许的工具", "Tools allowed for anonymous callers", "list", allow_empty=True)
 _field("POLICY_ALLOWED_MATRIX_ROOMS", "policy.allowed_matrix_rooms", "policy", "允许的 Matrix 房间", "Allowed Matrix rooms", "list", allow_empty=True, help_zh="留空允许所有房间。每行一个完整房间 ID。", help_en="Blank allows all rooms. One full room ID per line.")
 _field("POLICY_ALLOWED_PRINTERS", "policy.allowed_printers", "policy", "策略允许的打印机", "Policy printer allowlist", "list", allow_empty=True, help_zh="留空使用打印模块的打印机列表。", help_en="Blank uses the printer module allowlist.")
@@ -186,8 +193,8 @@ def validate_config(config: dict) -> None:
     tts = modules.get("tts", {})
     if not float(tts.get("min_speed", 0.5)) <= float(tts.get("default_speed", 1)) <= float(tts.get("max_speed", 2)):
         raise ValueError("TTS speed must satisfy minimum <= default <= maximum")
-    fallback = config.get("policy", {}).get("unauthenticated_caller")
-    if fallback and fallback not in config.get("callers", {}):
+    policy = config.get("policy", {})
+    if (policy.get("unauthenticated_caller") or lan_open_access_enabled(policy)) and lan_caller_id(policy) not in config.get("callers", {}):
         raise ValueError("Unauthenticated caller must be a configured caller ID")
     local = modules.get("localimage", {})
     for preset in local.get("quality_presets", {}).values():

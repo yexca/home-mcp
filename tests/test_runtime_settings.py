@@ -56,10 +56,10 @@ class RuntimeSettingsTests(unittest.TestCase):
         old = self.services.snapshot()
         self.save(POLICY_UNAUTHENTICATED_CALLER="host_assistant", ARTIFACT_MAX_BYTES="8", AUDIT_PROMPT_SUMMARY_CHARS="3",
                   CALLER_HOST_ASSISTANT_TOKEN="new-test-host-token")
-        self.assertEqual(self.services.policy.resolve_caller(None).caller_id, "host_assistant")
+        self.assertEqual(self.services.policy.resolve_caller(None, remote_addr="127.0.0.1").caller_id, "host_assistant")
         self.assertEqual(self.services.policy.resolve_caller("Bearer new-test-host-token").caller_id, "host_assistant")
         self.assertEqual(self.services.policy.resolve_caller("Bearer test-host-token").caller_id, "anonymous")
-        self.assertEqual(old.policy.resolve_caller(None).caller_id, "anonymous")
+        self.assertEqual(old.policy.resolve_caller(None, remote_addr="127.0.0.1").caller_id, "anonymous")
         self.assertEqual(old.artifacts.settings.artifacts["max_artifact_bytes"], 1048576)
         with self.assertRaises(GatewayError):
             self.services.artifacts.create_from_bytes(kind="image", mime_type="image/png", extension="png", data=b"123456789",

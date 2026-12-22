@@ -9,11 +9,13 @@ import secrets
 from urllib.parse import urlparse
 from copy import deepcopy
 from http import HTTPStatus
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Callable
 
-from app.config import Settings, _deep_fill_defaults, _validate
+from app.config import Settings, _deep_fill_defaults, _validate, rebuild_agent_config
 from app.settings_catalog import FIELDS as EXTRA_FIELDS, parse_field, validate_config
+from core.policy import caller_token, lan_open_access_enabled
 from transport.request_context import CoreServices
 
 
@@ -25,6 +27,8 @@ WEBUI_MIME_TYPES = {
 }
 USER_CONFIG_PATH = Path("config/config.yaml")
 DEFAULT_AGENT_CONFIG_DIR = Path("config/agent")
+# Built-in caller identities. An agent with one of these names would replace it.
+RESERVED_AGENT_NAMES = frozenset({"host_assistant", "role_default", "anonymous"})
 HIGH_RISK_TOOLS = ("matrix_send_text", "matrix_send_image", "matrix_send_audio", "printer_print_file")
 SECRET_ENV_RE = re.compile(r"(TOKEN|KEY|SECRET|PASSWORD)", re.IGNORECASE)
 
@@ -190,8 +194,12 @@ def handle_admin_post(handler, services: CoreServices, path: str) -> None:
     if path.startswith("/admin/api/llm/"):
         try:
             payload = _read_json_body(handler)
-            with services.management.lock:
-                result = _handle_llm_action(services, path, payload)
+            if path == "/admin/api/llm/discover":
+                # Waits on the provider, so it must not hold the lock other admin requests need.
+                result = {"models": services.llm.discover(str(payload.get("provider_id", "")))}
+            else:
+                with services.management.lock:
+                    result = _handle_llm_action(services, path, payload)
         except (OSError, ValueError, TypeError) as exc:
             _json(handler, {"ok": False, "error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
             return
@@ -219,6 +227,7 @@ def _save_management_config(services: CoreServices, payload: dict[str, Any]) -> 
     agent_result = _prepare_agent_configs(agents, status_config) if agents is not None else None
     candidate_config = _candidate_save_config(status_config, owned_fields, agent_result)
     validate_config(candidate_config)
+    _reject_shared_tokens(candidate_config, status_config, agent_result)
     _validate_enabled_module_requirements(candidate_config)
     image = candidate_config.get("modules", {}).get("image", {})
     if image.get("model_id"):
@@ -307,8 +316,6 @@ def _handle_llm_action(services: CoreServices, path: str, payload: dict[str, Any
         return {"provider_id": saved_id, **services.llm.catalog()}
     if path == "/admin/api/llm/providers/delete":
         services.llm.delete_provider(provider_id)
-    elif path == "/admin/api/llm/discover":
-        return {"models": services.llm.discover(provider_id)}
     elif path == "/admin/api/llm/models/save":
         services.llm.save_models(provider_id, payload.get("models"))
     else:
@@ -327,18 +334,22 @@ def _replace_runtime_image(services: CoreServices, image: dict[str, Any]) -> Non
 
 
 def _restart_required(services: CoreServices, saved: dict[str, Any]) -> bool:
-    for name, (path, _) in FIELD_PATHS.items():
-        spec = EXTRA_FIELDS.get(name, {})
-        default = spec.get("default")
-        if _get_nested(saved, path) != (_get_nested(services.config.raw, path) if _get_nested(services.config.raw, path) is not None else default):
-            return True
+    if any(_effective_value(saved, name) != _effective_value(services.config.raw, name) for name in FIELD_PATHS):
+        return True
     return any(saved.get(key) != services.config.raw.get(key) for key in ("_agent_fragments", "agents"))
+
+
+def _effective_value(config: dict[str, Any], name: str) -> Any:
+    if name == "POLICY_LAN_OPEN_ACCESS":
+        return lan_open_access_enabled(config.get("policy", {}))
+    value = _get_nested(config, FIELD_PATHS[name][0])
+    return EXTRA_FIELDS.get(name, {}).get("default") if value is None else value
 
 
 def _config_field_values(config: dict[str, Any]) -> dict[str, str]:
     values: dict[str, str] = {}
-    for name, (path, _parser) in FIELD_PATHS.items():
-        value = _get_nested(config, path)
+    for name in FIELD_PATHS:
+        value = _effective_value(config, name)
         if isinstance(value, bool):
             values[name] = "true" if value else "false"
         elif isinstance(value, dict):
@@ -493,6 +504,8 @@ def _normalize_agent(raw_agent: Any) -> dict[str, Any]:
     name = str(raw_agent.get("name", "")).strip()
     if not _valid_agent_name(name):
         raise ValueError("agent name may contain only letters, numbers, underscores, and hyphens")
+    if name in RESERVED_AGENT_NAMES:
+        raise ValueError(f"agent name is reserved for a built-in caller: {name}")
     caller = raw_agent.get("caller", {}) if isinstance(raw_agent.get("caller", {}), dict) else {}
     matrix = raw_agent.get("matrix", {}) if isinstance(raw_agent.get("matrix", {}), dict) else {}
     high_risk_tools = raw_agent.get("high_risk_tools", [])
@@ -542,20 +555,39 @@ def _candidate_save_config(
     agent_result: dict[str, Any] | None,
 ) -> dict[str, Any]:
     candidate = deepcopy(status_config)
-    _apply_config_fields(candidate, owned_fields)
+    matrix_switch = _get_nested(candidate, FIELD_PATHS["MATRIX_MODULE_ENABLED"][0])
     if agent_result is not None:
         enabled_agent_names = [agent["name"] for agent in agent_result["agents"] if agent.get("enabled")]
         candidate.setdefault("agents", {})["enabled"] = enabled_agent_names
         candidate.setdefault("agents", {})["config_dir"] = str(DEFAULT_AGENT_CONFIG_DIR).replace("\\", "/")
         candidate["_agent_fragments"] = {agent["name"]: _agent_config_content(agent) for agent in agent_result.get("_normalized", [])}
-        _prune_disabled_agent_config(candidate, _configured_agent_names(candidate) - set(enabled_agent_names))
-        for agent in agent_result.get("_normalized", []):
-            if not agent["enabled"]:
-                continue
-            _merge_agent_fragment(candidate, agent["name"], _agent_config_content(agent))
-        # Explicit module switches take precedence over agent-derived defaults.
-        _apply_config_fields(candidate, owned_fields)
+    # Also without agent changes: a database saved by an older version can still hold revoked
+    # grants, and the status config read from it would bring them back into the runtime.
+    rebuild_agent_config(candidate)
+    if agent_result is None and matrix_switch is not None:
+        _set_nested(candidate, FIELD_PATHS["MATRIX_MODULE_ENABLED"][0], matrix_switch)
+    # Submitted fields take precedence over agent-derived values such as the Matrix switch.
+    _apply_config_fields(candidate, owned_fields)
     return candidate
+
+
+def _reject_shared_tokens(
+    candidate: dict[str, Any],
+    previous: dict[str, Any],
+    agent_result: dict[str, Any] | None,
+) -> None:
+    """A token identifies one caller, so a second caller with the same token is never matched.
+
+    Only callers edited by this save are checked: a duplicate that already exists must not block
+    unrelated settings.
+    """
+    tokens = {name: caller_token(spec) for name, spec in candidate.get("callers", {}).items()}
+    before = previous.get("callers", {})
+    edited = {agent["name"] for agent in agent_result["agents"]} if agent_result else set()
+    edited |= {name for name, token in tokens.items() if token != caller_token(before.get(name, {}))}
+    for first, second in combinations(tokens, 2):
+        if tokens[first] and tokens[first] == tokens[second] and edited & {first, second}:
+            raise ValueError(f"{first} and {second} have the same token; every caller needs its own token")
 
 
 def _validate_enabled_module_requirements(config: dict[str, Any]) -> None:
@@ -678,78 +710,6 @@ def _agent_config_dir(config: dict[str, Any]) -> Path:
     if isinstance(agents_config, dict) and agents_config.get("config_dir"):
         return Path(str(agents_config["config_dir"]))
     return DEFAULT_AGENT_CONFIG_DIR
-
-
-def _merge_agent_fragment(config: dict[str, Any], agent_name: str, fragment: dict[str, Any]) -> None:
-    caller = fragment.get("caller", {}) if isinstance(fragment.get("caller", {}), dict) else {}
-    config.setdefault("callers", {})[agent_name] = {
-        "role": caller.get("role", "role_play"),
-        "token": caller.get("token", ""),
-        "shared_artifact_read": bool(caller.get("shared_artifact_read", False)),
-    }
-    high_risk_tools = fragment.get("high_risk_tools", [])
-    if isinstance(high_risk_tools, list) and high_risk_tools:
-        config.setdefault("policy", {}).setdefault("high_risk_allowed_callers", {})[agent_name] = [
-            tool for tool in high_risk_tools if isinstance(tool, str)
-        ]
-    matrix = fragment.get("matrix", {}) if isinstance(fragment.get("matrix", {}), dict) else {}
-    if bool(matrix.get("enabled", False)):
-        matrix_config = config.setdefault("modules", {}).setdefault("matrix", {})
-        matrix_config["enabled"] = True
-        account = str(matrix.get("account") or agent_name)
-        matrix_config.setdefault("caller_accounts", {})[agent_name] = account
-        account_config = matrix_config.setdefault("accounts", {}).setdefault(account, {})
-        if matrix.get("homeserver"):
-            account_config["homeserver"] = matrix["homeserver"]
-        account_config["access_token"] = matrix.get("access_token", "")
-
-
-def _configured_agent_names(config: dict[str, Any]) -> set[str]:
-    names: set[str] = set()
-    callers = config.get("callers", {})
-    if isinstance(callers, dict):
-        names |= {name for name in callers if _is_agent_managed_name(name)}
-    high_risk = config.get("policy", {}).get("high_risk_allowed_callers", {}) if isinstance(config.get("policy"), dict) else {}
-    if isinstance(high_risk, dict):
-        names |= {name for name in high_risk if _is_agent_managed_name(name)}
-    matrix = config.get("modules", {}).get("matrix", {}) if isinstance(config.get("modules"), dict) else {}
-    if isinstance(matrix, dict):
-        caller_accounts = matrix.get("caller_accounts", {})
-        if isinstance(caller_accounts, dict):
-            names |= {name for name in caller_accounts if _is_agent_managed_name(name)}
-        accounts = matrix.get("accounts", {})
-        if isinstance(accounts, dict):
-            names |= {name for name in accounts if _is_agent_managed_name(name)}
-    return names
-
-
-def _prune_disabled_agent_config(config: dict[str, Any], disabled_agents: set[str]) -> None:
-    callers = config.get("callers", {})
-    if isinstance(callers, dict):
-        for agent_name in disabled_agents:
-            callers.pop(agent_name, None)
-    policy = config.get("policy", {})
-    if isinstance(policy, dict):
-        high_risk = policy.get("high_risk_allowed_callers", {})
-        if isinstance(high_risk, dict):
-            for agent_name in disabled_agents:
-                high_risk.pop(agent_name, None)
-    matrix = config.get("modules", {}).get("matrix", {}) if isinstance(config.get("modules"), dict) else {}
-    if isinstance(matrix, dict):
-        caller_accounts = matrix.get("caller_accounts", {})
-        if isinstance(caller_accounts, dict):
-            for agent_name in disabled_agents:
-                account_name = caller_accounts.pop(agent_name, None)
-                if account_name and account_name not in caller_accounts.values():
-                    matrix.get("accounts", {}).pop(account_name, None)
-        accounts = matrix.get("accounts", {})
-        if isinstance(accounts, dict):
-            for agent_name in disabled_agents:
-                accounts.pop(agent_name, None)
-
-
-def _is_agent_managed_name(name: Any) -> bool:
-    return isinstance(name, str) and name not in {"host_assistant", "role_default"}
 
 
 def _valid_agent_name(name: str) -> bool:

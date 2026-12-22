@@ -58,8 +58,8 @@ class ManagementTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(5)
 
-    def api(self, path, body=None, key="separate-login-key", headers=None):
-        conn = HTTPConnection(*self.server.server_address, timeout=5)
+    def api(self, path, body=None, key="separate-login-key", headers=None, timeout=5):
+        conn = HTTPConnection(*self.server.server_address, timeout=timeout)
         request_headers = {"Content-Type": "application/json", **(headers or {})}
         if key is not None:
             request_headers["Authorization"] = f"Bearer {key}"
@@ -129,6 +129,41 @@ class ManagementTests(unittest.TestCase):
             remote.shutdown()
             remote.server_close()
             thread.join(5)
+
+    def test_slow_model_discovery_does_not_block_other_admin_requests(self):
+        started, release = threading.Event(), threading.Event()
+
+        class SlowEndpoint(ModelEndpoint):
+            def do_GET(self):
+                started.set()
+                release.wait(10)
+                super().do_GET()
+
+        remote = ThreadingHTTPServer(("127.0.0.1", 0), SlowEndpoint)
+        remote.received = []
+        thread = threading.Thread(target=remote.serve_forever, daemon=True)
+        thread.start()
+        discovered = []
+        try:
+            _, saved = self.api("/admin/api/llm/providers/save", {"name": "Slow", "base_url": f"http://127.0.0.1:{remote.server_port}", "api_key": "private-api-key"})
+            discovery = threading.Thread(target=lambda: discovered.append(self.api("/admin/api/llm/discover", {"provider_id": saved["provider_id"]}, timeout=15)))
+            discovery.start()
+            self.assertTrue(started.wait(5))
+            try:
+                # The provider answers only after these requests, which would time out behind the lock.
+                self.assertEqual(self.api("/admin/api/status", timeout=3)[0], 200)
+                self.assertEqual(self.api("/admin/api/config", {"owned_fields": {"IMAGE_JOBS_PER_CALLER_PER_DAY": "60"}}, timeout=3)[0], 200)
+                self.assertEqual(discovered, [])
+            finally:
+                release.set()
+                discovery.join(10)
+            self.assertEqual(discovered, [(200, {"ok": True, "models": ["image-a", "text-a"]})])
+        finally:
+            release.set()
+            remote.shutdown()
+            remote.server_close()
+            thread.join(5)
+        self.assertEqual(self.api("/admin/api/llm/discover", {"provider_id": "unknown"})[0], 400)
 
     def test_selected_image_model_validation_and_deletion_protection(self):
         provider_id = self.provider()
