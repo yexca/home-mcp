@@ -24,6 +24,7 @@ keeps external provider details behind module adapters.
 5. Enabled module manifests are discovered by `modules.loader.register_configured_module_tools()`.
 6. Enabled module startup hooks are run through `modules.loader.run_configured_module_startup_hooks()`.
 7. `transport.mcp_server.create_http_server()` creates a `ThreadingHTTPServer`.
+8. `main()` starts the artifact cleanup thread. `build_services()` does not, so tests never run it.
 
 The module loader discovers packages under `modules/`, then imports
 `modules.<name>.manifest` for each enabled module. A manifest may also expose an
@@ -101,6 +102,49 @@ SQLite schema version 1 creates:
 The physical artifact root is `settings.artifacts.root`. Files are committed
 under kind-specific directories such as `images/YYYY/MM/` and `audio/YYYY/MM/`.
 Temporary writes go through `tmp/*.part` before metadata is inserted.
+
+### SQLite Connections And Threads
+
+Every HTTP request runs on its own thread, and requests share a few long-lived
+connections. `core.db.connect_database()` returns a `SerializedConnection`, a
+`sqlite3.Connection` that one thread uses at a time:
+
+- `with conn:` holds the connection for the whole block, so transactions from
+  different threads cannot mix. `BEGIN IMMEDIATE` inside the block works.
+- Outside a block, a statement that opens a transaction holds the connection
+  until `commit()` or `rollback()` on the same thread. Prefer `with conn:`. If a
+  thread never finishes its transaction, others get `OperationalError` after 60
+  seconds.
+- Queries read all rows before returning, so `fetchone()` and `fetchall()` are
+  safe on any thread. Use `LIMIT` for large results.
+
+Do not run provider calls or file I/O inside `with conn:`; they block every
+request that uses the same connection. Background workers open their own
+connection and close it when they finish. SQLite serializes writes between
+connections and waits up to `database.busy_timeout_ms`.
+
+### Expired Artifact Cleanup
+
+`artifacts.retention_days` sets `expires_at` for new artifacts, and expired
+artifacts can no longer be read. Their files stay on disk unless
+`artifacts.cleanup_enabled` is `true`. The default is `false`. A missing key or
+any value other than the boolean `true` also means off. While it is off, startup
+logs one line with the number and total size of expired files.
+
+`core.artifact_cleanup.ArtifactCleaner` runs a round at startup and every 10
+minutes, and reads the current settings each time, so the switch needs no
+restart. A round:
+
+- Selects artifacts that expired more than one hour ago, in batches of 100. The
+  hour protects inputs that a job opened just before expiry.
+- Deletes each file, then sets `deleted_at` for the batch in one short
+  transaction. Records are kept, and reading them returns `ARTIFACT_NOT_FOUND`.
+- Marks records whose file is already missing.
+- Deletes only regular files that pass `ArtifactStore.safe_path()` and sit under
+  a kind directory. It does not follow links. Files that fail are logged, left
+  unmarked, and retried in the next round.
+
+Jobs and audit events are not cleaned up.
 
 ## Artifact Access
 
