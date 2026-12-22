@@ -125,7 +125,44 @@ async def artifact_upload_image(arguments: dict[str, Any], ctx: RequestContext) 
 
 async def job_status(arguments: dict[str, Any], ctx: RequestContext) -> dict[str, Any]:
     job = ctx.jobs.get(arguments["job_id"], ctx.caller)
-    return success(request_id=ctx.request_id, job=job.to_dict(), polling=_job_polling_guidance(job.status))
+    payload = job.to_dict()
+    payload["result_summary"] = _with_current_download_urls(job.result_summary, ctx)
+    return success(request_id=ctx.request_id, job=payload, polling=_job_polling_guidance(job.status))
+
+
+def _with_current_download_urls(summary: dict[str, Any] | None, ctx: RequestContext) -> dict[str, Any] | None:
+    """Sign the artifact links in a stored result again; the stored ones expire within minutes."""
+    if not isinstance(summary, dict):
+        return summary
+    urls: dict[str, str | None] = {}
+
+    def refresh(item: Any) -> Any:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            return item
+        artifact_id = item["id"]
+        if artifact_id not in urls:
+            urls[artifact_id] = _current_download_url(artifact_id, ctx)
+        refreshed = {key: value for key, value in item.items() if key != "download_url"}
+        if urls[artifact_id]:
+            refreshed["download_url"] = urls[artifact_id]
+        return refreshed
+
+    refreshed_summary = dict(summary)
+    if "artifact" in summary:
+        refreshed_summary["artifact"] = refresh(summary["artifact"])
+    if isinstance(summary.get("artifacts"), list):
+        refreshed_summary["artifacts"] = [refresh(item) for item in summary["artifacts"]]
+    return refreshed_summary
+
+
+def _current_download_url(artifact_id: str, ctx: RequestContext) -> str | None:
+    """Return a fresh link, or None when the caller cannot download the artifact any more."""
+    try:
+        artifact = ctx.artifacts.get(artifact_id, ctx.caller)
+        ctx.artifacts.safe_path(artifact)
+        return artifact_download_url(ctx.config, artifact, ctx.metadata)
+    except GatewayError:
+        return None
 
 
 def _job_polling_guidance(status: str) -> dict[str, Any]:
@@ -197,7 +234,10 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         ToolDefinition(
             name="job_status",
             title="Job Status",
-            description="Return job status visible to the caller.",
+            description=(
+                "Return the status of a job started by another tool. Poll it while polling.terminal is false. "
+                "Download links in the result are signed again on every call."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {"job_id": {"type": "string", "minLength": 5}},
