@@ -29,6 +29,10 @@ Failure responses include:
 }
 ```
 
+Calls refused before their handler runs (unknown tool, invalid arguments, policy
+denial, concurrency limit) create no job, take no concurrency slot, and carry no
+`job_id`. Each of them is still written to the audit log.
+
 When a synchronous tool has `creates_job=True`, the dispatcher creates a job,
 waits for the handler to finish, and adds `job_id` to the final result.
 
@@ -52,6 +56,16 @@ Some long-running tools use a background contract. These tools still have
 Callers should poll `job_status` until the job reaches a terminal state. On
 success, the job record includes artifact IDs and a result summary; callers can
 then fetch artifact metadata with `artifact_get`.
+
+Background tools check arguments, input artifacts, and quota before accepting, so
+those problems are returned directly as failure responses. Everything after
+`accepted`, including the module's `total_timeout_seconds`, is reported through
+the job.
+
+Per-caller quotas are spent when a call is accepted. If the upstream or the
+gateway then fails (`PROVIDER_*`, a timeout, an upstream rate limit, an internal
+error), the call is given back once. Matrix's per-minute room limit throttles
+sends and is not given back.
 
 ## Built-In Tools
 
@@ -152,6 +166,10 @@ own jobs. Non-terminal responses include a `polling` object with
 Terminal responses include `polling.terminal: true`; callers should stop
 polling and use returned artifact ids with `artifact_get` when applicable.
 
+When `result_summary` contains artifacts, their `download_url` is signed again on
+every `job_status` call. It is left out when the artifact has expired, was
+deleted, or cannot be read by the caller; the rest of the job is still returned.
+
 ## Image Tools
 
 Registered only when `modules.image.enabled` is true.
@@ -196,7 +214,7 @@ its `artifact_ids` and `result_summary` reference the persisted image artifact.
 
 ### `image_edit`
 
-Risk: `medium`; creates a synchronous job.
+Risk: `medium`; creates a background job.
 
 Input:
 
@@ -217,6 +235,13 @@ count, per-image size, and total-size limits. These values are gateway artifact
 ids, not local paths, public URLs, or raw image bytes. To edit an existing local
 image, first import it with `artifact_upload_image`, then pass the returned
 `artifact.id` to `image_edit`.
+
+Immediate output uses the background contract and contains `job_id` plus a
+running job summary, not the edited image. Poll `job_status` for completion;
+edits usually take about a minute and can take several. When the job succeeds,
+its `artifact_ids` and `result_summary` reference the edited image artifact.
+Missing, unreadable, or oversized input images are reported immediately, before
+a job is accepted.
 
 ## Local Image Tools
 

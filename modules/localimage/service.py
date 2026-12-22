@@ -4,13 +4,13 @@ import copy
 import json
 import logging
 import random
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from core.artifacts import artifact_download_url
-from core.errors import GatewayError, INTERNAL_ERROR, INVALID_ARGUMENT, PROVIDER_TIMEOUT, PROVIDER_UNAVAILABLE
+from core.background import Deadline
+from core.errors import GatewayError, INTERNAL_ERROR, INVALID_ARGUMENT, PROVIDER_UNAVAILABLE
 from modules.localimage.providers import create_localimage_provider
 from modules.localimage.providers.comfyui import ComfyUIProvider, ComfyUIResponse
 from tools.result import success
@@ -50,26 +50,6 @@ class PreparedLocalImageGenerate:
     quality_preset: dict[str, Any]
 
 
-@dataclass(frozen=True, slots=True)
-class LocalImageDeadline:
-    expires_at: float
-
-    @classmethod
-    def after(cls, seconds: float) -> "LocalImageDeadline":
-        return cls(time.monotonic() + seconds)
-
-    def remaining_seconds(self) -> float:
-        return self.expires_at - time.monotonic()
-
-    def check(self) -> None:
-        if self.remaining_seconds() <= 0:
-            raise GatewayError(
-                PROVIDER_TIMEOUT,
-                "local image job exceeded gateway deadline or was abandoned during restart",
-                retryable=True,
-            )
-
-
 class LocalImageGenerationService:
     def __init__(self, provider: ComfyUIProvider) -> None:
         self.provider = provider
@@ -82,14 +62,12 @@ class LocalImageGenerationService:
         self,
         prepared: PreparedLocalImageGenerate,
         ctx: RequestContext,
-        deadline: LocalImageDeadline | None = None,
+        deadline: Deadline | None = None,
     ) -> dict[str, Any]:
-        if deadline:
-            deadline.check()
+        deadline = deadline or Deadline.unlimited()
+        deadline.check()
         response = self.provider.generate(prepared.workflow)
         logger.info("local image provider response received", extra={"request_id": ctx.request_id, "job_id": ctx.job_id})
-        if deadline:
-            deadline.check()
         return _persist_local_image_outputs(response=response, prepared=prepared, ctx=ctx, deadline=deadline)
 
 
@@ -204,37 +182,36 @@ def _persist_local_image_outputs(
     response: ComfyUIResponse,
     prepared: PreparedLocalImageGenerate,
     ctx: RequestContext,
-    deadline: LocalImageDeadline | None = None,
+    deadline: Deadline,
 ) -> dict[str, Any]:
     artifacts = []
     for item in response.outputs:
-        if deadline:
-            deadline.check()
         mime_type = item.mime_type if item.mime_type in EXTENSION_BY_MIME else MIME_BY_FORMAT[prepared.output_format]
-        artifact = ctx.artifacts.create_from_bytes(
-            kind="image",
-            mime_type=mime_type,
-            extension=EXTENSION_BY_MIME[mime_type],
-            data=item.data,
-            owner=ctx.caller,
-            source_tool="local_image_generate",
-            source_job_id=ctx.job_id,
-            metadata={
-                "provider": "comfyui",
-                "size": prepared.size,
-                "width": prepared.width,
-                "height": prepared.height,
-                "quality": prepared.quality,
-                "style": prepared.style,
-                "seed": prepared.seed,
-                "output_format": prepared.output_format,
-                "provider_output": {
-                    "prompt_id": response.prompt_id,
-                    "type": item.image_type,
-                    "filename": item.filename,
+        with deadline.saving():
+            artifact = ctx.artifacts.create_from_bytes(
+                kind="image",
+                mime_type=mime_type,
+                extension=EXTENSION_BY_MIME[mime_type],
+                data=item.data,
+                owner=ctx.caller,
+                source_tool="local_image_generate",
+                source_job_id=ctx.job_id,
+                metadata={
+                    "provider": "comfyui",
+                    "size": prepared.size,
+                    "width": prepared.width,
+                    "height": prepared.height,
+                    "quality": prepared.quality,
+                    "style": prepared.style,
+                    "seed": prepared.seed,
+                    "output_format": prepared.output_format,
+                    "provider_output": {
+                        "prompt_id": response.prompt_id,
+                        "type": item.image_type,
+                        "filename": item.filename,
+                    },
                 },
-            },
-        )
+            )
         artifacts.append(artifact.to_metadata(download_url=artifact_download_url(ctx.config, artifact, ctx.metadata)))
 
     return success(

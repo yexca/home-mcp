@@ -53,13 +53,13 @@ class PrinterService:
         copies = _validated_copies(arguments.get("copies", 1), int(printer_config.get("max_copies", 1)))
         duplex = _validated_option(arguments.get("duplex", printer_config.get("default_duplex", "none")), "duplex", printer_config)
         color = _validated_option(arguments.get("color", printer_config.get("default_color", "auto")), "color", printer_config)
+        data = ctx.artifacts.safe_path(artifact).read_bytes()
 
         ctx.limits.check(
             f"printer_print_file:{ctx.caller.caller_id}:day",
             limit=int(ctx.config.limits.get("print_jobs_per_caller_per_day", 20)),
             window_seconds=int(ctx.config.limits.get("print_rate_window_seconds", 86400)),
         )
-        data = ctx.artifacts.safe_path(artifact).read_bytes()
         response = self.provider.print_file(
             printer_id=printer_id,
             filename=artifact.filename,

@@ -36,7 +36,8 @@ def startup_reconcile(services, settings) -> None:
 ```
 
 Startup hooks must be module-owned maintenance only. They should not register
-tools or start transport services.
+tools or start transport services. Unfinished jobs need no hook: the application
+marks all of them as failed at startup, before the hooks run.
 
 ## Tool Definition Rules
 
@@ -81,17 +82,39 @@ Use the context for:
 - `ctx.jobs`: job progress updates when needed.
 - `ctx.policy`: additional domain-specific checks if needed.
 - `ctx.audit`: audit helpers.
-- `ctx.limits`: per-window rate limits.
+- `ctx.limits`: per-window quotas. Charge them last, after every check on the
+  caller's input: a failure after the charge counts as the upstream's or the
+  gateway's, and the charge is given back. Pass `refundable=False` for limits
+  that throttle traffic instead of rationing it.
 - `ctx.job_id`: current job ID when `creates_job=True`.
 
 Do not bypass `ToolDispatcher` for normal tool execution. The dispatcher owns
 validation, caller resolution, policy, jobs, audit, and failure shaping.
 
-For long-running tools, register a `background_handler` on the tool definition.
-The background handler receives the same validated arguments and
-`RequestContext`, schedules worker-owned execution, and returns an accepted
-response quickly. The worker is then responsible for marking the existing job
-and audit event as succeeded or failed.
+For long-running tools, describe the work with `core.background.BackgroundTool`
+and register its `start` method as the `background_handler`:
+
+```python
+EXAMPLE_ACTION = BackgroundTool(
+    tool_name="example_action",
+    module="example",
+    default_timeout_seconds=600,
+    prepare=prepare_example,
+    execute=run_example,
+)
+```
+
+- `prepare(arguments, ctx)` runs inside the request. Validate arguments, read
+  input artifacts, and charge the quota here; errors go straight to the caller.
+- `execute(prepared, ctx, deadline)` runs on a worker thread whose `ctx` has its
+  own database connection. Call the provider, then store output inside
+  `with deadline.saving():` so nothing is saved once the job has timed out.
+- `summarize(result, prepared)` is optional and replaces the result stored with
+  the job.
+
+The executor owns the accepted response, `modules.<name>.total_timeout_seconds`,
+quota refunds, and the final job and audit state. Say in the tool description
+that the call returns a `job_id` to poll with `job_status`.
 
 ## Provider Rules
 
@@ -134,8 +157,8 @@ Set `creates_job=True` when the tool:
 - Performs any user-visible side effect.
 
 The dispatcher creates and finishes jobs automatically for synchronous tools.
-For background tools, the dispatcher creates and starts the job, then the
-module background worker finishes the job and audit event. Service code can
+For background tools, the dispatcher creates and starts the job, then
+`core.background` finishes the job and audit event. Service code can
 call `ctx.jobs.update_progress(ctx.job_id, progress, summary)` for longer
 workflows.
 
