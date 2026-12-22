@@ -21,7 +21,7 @@ from tests.helpers import fresh_image_gateway
 from transport.mcp_server import GatewayHTTPServer, GatewayRequestHandler
 
 INPUT_BYTES = b"\x89PNG\r\n\x1a\ninput-image"
-SKILL_PATH = Path("mcp_python_skills/mcp-image-send/mcp_image_send.py")
+SKILL_PATH = Path("skills/mcp-image-send/mcp_image_send.py")
 
 
 class ImageEditFlowTests(unittest.TestCase):

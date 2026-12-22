@@ -81,6 +81,7 @@ Manage agents in the WebUI; caller and Matrix tokens are saved to SQLite. After 
 
 - Documentation index: [docs/README.md](docs/README.md)
 - User guide: [docs/user/README.md](docs/user/README.md)
+- Agent skills: [skills/README.md](skills/README.md)
 - Current developer docs: [docs/developer/README.md](docs/developer/README.md)
 - Original development docs: [docs/original/README.md](docs/original/README.md)
 - Chinese quick start: [README.zh-cn.md](README.zh-cn.md)

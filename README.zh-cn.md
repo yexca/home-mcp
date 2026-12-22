@@ -87,6 +87,7 @@ WebUI 的「全局设置」可管理每位调用者的生图/语音/打印额度
 
 - 文档总入口：[docs/README.md](docs/README.md)
 - 用户详细文档：[docs/user/README.md](docs/user/README.md)
+- Agent skill：[skills/README.md](skills/README.md)
 - 当前开发文档：[docs/developer/README.md](docs/developer/README.md)
 - 原始开发文档：[docs/original/README.md](docs/original/README.md)
 - 英文快速开始：[README.md](README.md)

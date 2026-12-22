@@ -170,6 +170,6 @@ Current docker_new_6 containers must also have `python3` available. If the base 
 
 ## Source Layout
 
-In this repository the package lives at `mcp_python_skills/mcp-image-send/`.
+In this repository the package lives at `skills/mcp-image-send/`.
 Keep the directory self-contained so it can be copied directly to a ZeroClaw
 workspace. Do not commit `__pycache__/` or local output files.
