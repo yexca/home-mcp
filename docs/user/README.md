@@ -98,7 +98,7 @@ deferred_loading = true
 
 ## LAN Access Without A Token
 
-Clients normally send a caller token (`Authorization: Bearer <token>`). To let devices on your local network connect without one, open **Settings** in the WebUI and turn on **LAN access without a token**. It applies on save.
+Clients normally send a caller token (`Authorization: Bearer <token>`). To let devices on your local network connect without one, turn on **Open access on the local network** on the WebUI overview page and save. The same switch is under **Settings > Permissions & callers**. It applies on save.
 
 - Requests without a token from loopback, private, link-local or `100.64.0.0/10` (Tailscale and similar) addresses run as the **Caller for requests without credentials**. If that field is blank, they run as `host_assistant`.
 - `host_assistant` is an administrator. With it, every device on the LAN has administrator privileges, including high-risk tools. Enter `role_default` or an agent name to grant less.

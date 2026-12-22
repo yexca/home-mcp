@@ -44,6 +44,12 @@ const WORKFLOWS = {
   },
 };
 
+const LAN_ACCESS_FIELD = "POLICY_LAN_OPEN_ACCESS";
+const LAN_CALLER_FIELD = "POLICY_UNAUTHENTICATED_CALLER";
+const DEFAULT_LAN_CALLER = "host_assistant";
+// Built-in caller identities; the gateway rejects agents with these names.
+const RESERVED_AGENT_NAMES = [DEFAULT_LAN_CALLER, "role_default", "anonymous"];
+
 const FIELD_META = {
   IMAGE_MODEL_ID: { label: "field.model", requiredWhen: "image" },
   IMAGE_TOTAL_TIMEOUT_SECONDS: { label: "field.totalTimeout", type: "number" },
@@ -695,6 +701,19 @@ function environmentChecks() {
     ["Database", env.database_path?.exists, env.database_path?.path]
   ];
 }
+/** Switch for requests without a token. Older gateways have no such field, so the card is left out. */
+function lanAccessCard() {
+  if (!lastStatus.settings_schema?.[LAN_ACCESS_FIELD]) return "";
+  const open = normalizeBool(getValue(LAN_ACCESS_FIELD));
+  const caller = getValue(LAN_CALLER_FIELD).trim() || DEFAULT_LAN_CALLER;
+  const admin = caller === DEFAULT_LAN_CALLER || draftAgents.some((agent) => agent.name === caller && agent.caller.role === "admin");
+  const pending = LAN_ACCESS_FIELD in draftFields || LAN_CALLER_FIELD in draftFields;
+  const who = '<strong>' + escapeHtml(caller) + '</strong>' + t(admin ? "ui.lanAdmin" : "ui.lanOther");
+  const state = t(!open ? "ui.lanOff" : pending ? "ui.lanPending" : "ui.lanOn", { who }) + (open && admin ? t("ui.lanAdminNote") : "");
+  return '<section class="panel lan-card' + (open ? " enabled" : "") + '"><span class="module-icon">' + icon("shield") + '</span><div id="lan-access-text" class="lan-text"><h2>' + t("ui.lanTitle") + '</h2><p>' + t("ui.lanDesc") + '</p><p class="lan-state">' + state + '</p>' +
+    (lastStatus.settings_schema[LAN_CALLER_FIELD] ? '<button type="button" class="link-button" data-goto-field="' + LAN_CALLER_FIELD + '">' + t("ui.lanChange") + '</button>' : "") +
+    '</div><label class="switch"><input id="toggle-lan-access" type="checkbox" name="' + LAN_ACCESS_FIELD + '" aria-label="' + t("ui.lanTitle") + '" aria-describedby="lan-access-text"' + (open ? " checked" : "") + ' /><span class="switch-track"></span></label></section>';
+}
 function renderDashboard() {
   const ids = Object.keys(MODULE_SWITCHES), checks = environmentChecks();
   const metric = (name, label, value, hint) => '<div class="metric"><span class="metric-label">' + icon(name) + t(label) + '</span><strong>' + value + '</strong><small>' + t(hint) + '</small></div>';
@@ -705,7 +724,7 @@ function renderDashboard() {
     metric("settings", "ui.configuredModules", ids.filter(moduleEnabled).length + '<span class="metric-denominator"> / 5</span>', "ui.configuredHint") +
     metric("matrix", "ui.agents", draftAgents.filter((agent) => agent.enabled).length, "ui.agentHint") +
     metric("shield", "ui.checks", checks.filter(([, ok]) => ok).length + '<span class="metric-denominator"> / 6</span>', "ui.checksHint") +
-    '</section><section><div class="section-heading"><div><h2>' + t("ui.modulesTitle") + '</h2><p>' + t("ui.modulesDesc") + '</p></div><span class="status-pill">5 modules</span></div><div class="module-grid">' +
+    '</section>' + lanAccessCard() + '<section><div class="section-heading"><div><h2>' + t("ui.modulesTitle") + '</h2><p>' + t("ui.modulesDesc") + '</p></div><span class="status-pill">5 modules</span></div><div class="module-grid">' +
     ids.map(moduleCard).join("") + '<article class="module-card setup-card">' + icon("info") + '<h3>' + t("ui.guideTitle") + '</h3><p>' + t("ui.guideDesc") + '</p></article></div></section>' +
     '<section class="overview-details"><article class="panel">' + panelHeading(t("ui.environment"), t("ui.environmentDesc")) +
     '<div class="check-list">' + checks.map(([label, ok, detail]) => '<div class="check-row"><span class="status-dot ' + (ok ? "ok" : "warn") + '" aria-label="' + t(ok ? "ui.exists" : "ui.missing") + '"></span><strong>' + label + '</strong><span class="check-detail">' + escapeHtml(detail || "—") + '</span></div>').join("") +
@@ -922,6 +941,7 @@ async function handlePageClick(event) {
     activeAgent = button.dataset.agent; renderAll();
   } else if (button.hasAttribute("data-add-agent")) await addAgent();
   else if (button.hasAttribute("data-remove-agent")) await removeActiveAgent();
+  else if (button.hasAttribute("data-goto-field")) focusError({ module: fieldModule(button.dataset.gotoField), field: button.dataset.gotoField });
   else if (button.hasAttribute("data-error-index")) focusError(errors[Number(button.dataset.errorIndex)]);
 }
 function setDeep(target, path, value) {
@@ -940,7 +960,7 @@ function applyWorkflow(id) {
 async function addAgent() {
   const name = await openDialog({
     title: t("ui.addAgent"), description: t("ui.newAgentDesc"), confirm: t("ui.addAgent"), input: true,
-    validate: (value) => !/^[A-Za-z0-9_-]+$/.test(value) ? t("agentNameInvalid") : draftAgents.some((agent) => agent.name === value) ? t("ui.agentDuplicate") : ""
+    validate: (value) => !/^[A-Za-z0-9_-]+$/.test(value) ? t("agentNameInvalid") : RESERVED_AGENT_NAMES.includes(value) ? t("ui.agentReserved") : draftAgents.some((agent) => agent.name === value) ? t("ui.agentDuplicate") : ""
   });
   if (!name) return;
   draftAgents.push(normalizeAgents([{ name, enabled: false, high_risk_tools: ["matrix_send_text", "matrix_send_image", "matrix_send_audio"] }])[0]);
@@ -1048,6 +1068,10 @@ async function saveConfig(event) {
 
 
 Object.assign(STRINGS["zh-CN"].ui, {
+  lanTitle: "局域网免认证", lanDesc: "局域网内的设备不带密钥也能调用 MCP 工具。", lanChange: "更换执行身份",
+  lanOff: "打开后，这些请求以 {who}身份执行。", lanPending: "保存后，这些请求以 {who}身份执行。", lanOn: "当前这些请求以 {who}身份执行。",
+  lanAdmin: "（管理员）", lanOther: " ", lanAdminNote: "局域网内任何设备都有管理员权限。",
+  agentReserved: "此名称是内置调用者，请换一个名称。",
   tokenHint: "登录密钥只在当前标签页会话中保留。", tokenRequired: "请输入登录密钥。",
   sessionExpired: "登录已失效，请退出后使用新的登录密钥连接。", disconnectedMessage: "已退出登录，并清除本次会话的密钥。",
   disconnect: "退出登录", saveHint: "草稿在页面间保留 · 普通配置立即生效，模块开关需重启",
@@ -1076,6 +1100,10 @@ Object.assign(STRINGS["zh-CN"].ui, {
   discoverFailed: "服务商已保存，但获取模型失败：{message}", llmProviderRemoved: "服务商已删除。"
 });
 Object.assign(STRINGS.en.ui, {
+  lanTitle: "Open access on the local network", lanDesc: "Devices on the local network can call MCP tools without a token.", lanChange: "Change this identity",
+  lanOff: "When on, those requests run as {who}.", lanPending: "After saving, those requests run as {who}.", lanOn: "Those requests currently run as {who}.",
+  lanAdmin: " (administrator)", lanOther: "", lanAdminNote: " Any device on the local network has administrator access.",
+  agentReserved: "This name is a built-in caller. Choose another name.",
   tokenHint: "The login key is kept only in this tab's session.", tokenRequired: "Enter your login key.",
   sessionExpired: "Your login has expired. Log out and connect with your new login key.", disconnectedMessage: "Logged out. The session key has been cleared.",
   disconnect: "Log out", saveHint: "Drafts stay across pages · Settings apply immediately; module switches need restart",

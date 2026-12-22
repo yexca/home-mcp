@@ -328,3 +328,46 @@ test("keyboard focus stays on toggles and reverting edits clears the dirty state
   ui.input('[data-tool="matrix_send_image"]', false, "change");
   assert.equal(ui.$("#saveConfig").disabled, true);
 });
+
+test("LAN access switch on the overview uses the shared draft and names the identity", async (t) => {
+  const status = fixture();
+  Object.assign(status.local_env, { POLICY_LAN_OPEN_ACCESS: "false", POLICY_UNAUTHENTICATED_CALLER: "" });
+  Object.assign(status.settings_schema, {
+    POLICY_LAN_OPEN_ACCESS: { type: "boolean", group: "policy", zh: "局域网免认证", en: "LAN access" },
+    POLICY_UNAUTHENTICATED_CALLER: { type: "string", group: "policy", zh: "无凭据请求使用的调用者", en: "Caller without credentials" }
+  });
+  const ui = await createUI(t, { status });
+  assert.equal(ui.$("#toggle-lan-access").checked, false);
+  assert.match(ui.$(".lan-state").textContent, /打开后.*host_assistant.*管理员/);
+  ui.input("#toggle-lan-access", true, "change");
+  assert.match(ui.$(".lan-state").textContent, /保存后.*任何设备都有管理员权限/);
+  await ui.click("[data-goto-field]");
+  assert.equal(ui.w.document.activeElement.id, "field-POLICY_UNAUTHENTICATED_CALLER");
+  assert.ok(ui.w.document.activeElement.closest("details").open);
+  ui.input("[name=POLICY_UNAUTHENTICATED_CALLER]", "alpha");
+  ui.route("dashboard");
+  assert.match(ui.$(".lan-state").textContent, /alpha/);
+  assert.doesNotMatch(ui.$(".lan-state").textContent, /管理员/);
+  await ui.submit();
+  assert.deepEqual(ui.saves()[0].body, { owned_fields: { POLICY_LAN_OPEN_ACCESS: "true", POLICY_UNAUTHENTICATED_CALLER: "alpha" } });
+  assert.match(ui.$(".lan-state").textContent, /当前/);
+});
+
+test("LAN access card is absent on gateways without the setting", async (t) => {
+  const ui = await createUI(t);
+  assert.equal(ui.$(".lan-card"), null);
+});
+
+test("built-in caller names are rejected for new agents", async (t) => {
+  const ui = await createUI(t);
+  ui.route("matrix");
+  for (const name of ["host_assistant", "role_default", "anonymous"]) {
+    await ui.click("[data-add-agent]");
+    ui.input("#dialogInput", name);
+    ui.$("#dialogForm").dispatchEvent(new ui.w.Event("submit", { bubbles: true, cancelable: true }));
+    await tick();
+    assert.match(ui.$("#dialogError").textContent, /内置调用者/);
+    await ui.click("#dialogCancel");
+  }
+  assert.equal(ui.w.document.querySelectorAll("[data-agent]").length, 2);
+});
